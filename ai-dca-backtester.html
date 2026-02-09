@@ -1,0 +1,2141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI DCA 回测工具 | 智能定投策略对比</title>
+
+  <!-- Tailwind (CDN) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Noto+Sans+SC:wght@300;400;500;700&display=swap" rel="stylesheet" />
+
+  <!-- React 18 + Babel (multi-CDN; prefer China-friendly mirrors) -->
+  <script>
+    // Minimal loader for CDN fallbacks. Kept tiny to avoid being blocked itself.
+    window.__cdnFallback = function __cdnFallback(urls, globalName) {
+      try {
+        // If already loaded, no-op.
+        if (globalName && window[globalName]) return;
+      } catch {}
+      var list = Array.isArray(urls) ? urls : [];
+      var i = 0;
+      (function next() {
+        if (i >= list.length) return;
+        var src = list[i++];
+        var s = document.createElement('script');
+        s.src = src;
+        s.crossOrigin = 'anonymous';
+        s.referrerPolicy = 'no-referrer';
+        s.onload = function () {
+          try {
+            if (!globalName || window[globalName]) return;
+          } catch {}
+          next();
+        };
+        s.onerror = function () { next(); };
+        document.head.appendChild(s);
+      })();
+    };
+  </script>
+
+  <!-- Deps are loaded by the boot script in <body> (sequential + fallback) -->
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            ink: {
+              950: '#040810',
+              900: '#0a0e17',
+              850: '#0d1220',
+              800: '#111827',
+              750: '#141d2c',
+              700: '#1a2332',
+              600: '#243044',
+              500: '#4a5568',
+            },
+            gain: { DEFAULT: '#10b981', dim: 'rgba(16, 185, 129, 0.35)' },
+            loss: { DEFAULT: '#ef4444', dim: 'rgba(239, 68, 68, 0.35)' },
+          },
+          fontFamily: {
+            mono: ['JetBrains Mono', 'monospace'],
+            sans: ['Noto Sans SC', 'ui-sans-serif', 'system-ui'],
+          },
+          boxShadow: {
+            pane: 'inset 0 1px 0 rgba(255,255,255,0.03), 0 10px 40px rgba(0,0,0,0.55)',
+          },
+        },
+      },
+    };
+  </script>
+
+  <style>
+    :root {
+      --bg0: #040810;
+      --bg1: #0a0e17;
+      --pane: #111827;
+      --pane2: #0d1220;
+      --stroke: rgba(255,255,255,0.06);
+      --stroke2: rgba(255,255,255,0.035);
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --muted2: #6b7280;
+    }
+
+    * { scrollbar-width: thin; scrollbar-color: #243044 #0a0e17; }
+    body {
+      margin: 0;
+      background: radial-gradient(1200px 900px at 15% 10%, rgba(16,185,129,0.07), transparent 55%),
+                  radial-gradient(900px 700px at 80% 15%, rgba(59,130,246,0.08), transparent 55%),
+                  radial-gradient(1000px 900px at 60% 95%, rgba(239,68,68,0.05), transparent 55%),
+                  repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(255,255,255,0.006) 2px, rgba(255,255,255,0.006) 4px),
+                  var(--bg0);
+      color: var(--text);
+      font-family: 'Noto Sans SC', sans-serif;
+    }
+
+    .card {
+      background: linear-gradient(165deg, rgba(17,24,39,0.96), rgba(13,18,32,0.92));
+      border: 1px solid var(--stroke);
+      box-shadow: var(--tw-shadow-color, transparent) var(--tw-shadow, 0 0 #0000), 0 10px 40px rgba(0,0,0,0.45);
+      border-radius: 10px;
+    }
+
+    .mono { font-family: 'JetBrains Mono', monospace; }
+
+    .grid-bg {
+      background-image: linear-gradient(rgba(255,255,255,0.014) 1px, transparent 1px),
+                        linear-gradient(90deg, rgba(255,255,255,0.014) 1px, transparent 1px);
+      background-size: 44px 44px;
+      background-position: -1px -1px;
+    }
+
+    @keyframes rise {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .rise { animation: rise 0.45s ease-out both; }
+
+    input[type="date"] { color-scheme: dark; }
+
+    input[type="range"] { -webkit-appearance: none; background: transparent; }
+    input[type="range"]::-webkit-slider-track { height: 3px; background: rgba(255,255,255,0.11); border-radius: 999px; }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      background: #10b981;
+      margin-top: -5.5px;
+      border: 2px solid #0a0e17;
+      cursor: pointer;
+    }
+
+    .tag {
+      border: 1px solid rgba(255,255,255,0.08);
+      background: rgba(255,255,255,0.03);
+      border-radius: 999px;
+    }
+
+    .btn {
+      border: 1px solid rgba(16,185,129,0.24);
+      background: rgba(16,185,129,0.10);
+    }
+    .btn:hover { background: rgba(16,185,129,0.16); border-color: rgba(16,185,129,0.40); }
+
+    .btn2 {
+      border: 1px solid rgba(255,255,255,0.10);
+      background: rgba(255,255,255,0.05);
+    }
+    .btn2:hover { background: rgba(255,255,255,0.08); }
+
+    .kpi {
+      border: 1px solid rgba(255,255,255,0.06);
+      background: rgba(255,255,255,0.02);
+      border-radius: 10px;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="root"></div>
+  <script>
+    // If CDNs are blocked or JS fails before React renders, show a useful fallback message.
+    window.__app_booted = false;
+    setTimeout(() => {
+      if (window.__app_booted) return;
+      const el = document.getElementById('root');
+      if (!el) return;
+      el.innerHTML = `
+        <div style="max-width: 960px; margin: 48px auto; padding: 24px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; color: #e5e7eb;">
+          <div style="border: 1px solid rgba(255,255,255,0.10); background: rgba(0,0,0,0.25); border-radius: 12px; padding: 18px;">
+            <div style="font-size: 14px; font-weight: 700; margin-bottom: 10px;">页面没有正常启动</div>
+            <div style="font-size: 12px; line-height: 1.6; color: rgba(229,231,235,0.75);">
+              常见原因：CDN 资源被拦截（unpkg/jsdelivr）、浏览器扩展拦截脚本、或网络导致 API 请求失败。<br/>
+              建议：1) 关闭广告拦截器重试 2) 换网络/VPN 3) 打开 DevTools Console 看第一条报错信息。<br/>
+              如果你能把 Console 报错粘贴给我，我可以精确修复。
+            </div>
+          </div>
+        </div>
+      `;
+    }, 15000);
+  </script>
+
+  <script type="text/plain" id="app-jsx">
+    const { useEffect, useMemo, useRef, useState } = React;
+    const RechartsLib = window.Recharts;
+    if (!RechartsLib) {
+      const el = document.getElementById('root');
+      if (el) {
+        el.innerHTML = `
+          <div style="max-width: 960px; margin: 48px auto; padding: 24px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; color: #e5e7eb;">
+            <div style="border: 1px solid rgba(255,255,255,0.10); background: rgba(0,0,0,0.25); border-radius: 12px; padding: 18px;">
+              <div style="font-size: 14px; font-weight: 700; margin-bottom: 10px;">Recharts 加载失败</div>
+              <div style="font-size: 12px; line-height: 1.6; color: rgba(229,231,235,0.75);">
+                这通常是 unpkg 被网络/插件拦截导致。你可以尝试换网络，或把 Recharts CDN 换成 jsDelivr 镜像。<br/>
+                也可以把 DevTools Console 的报错粘贴给我，我会按你的网络环境加多 CDN 兜底。
+              </div>
+            </div>
+          </div>
+        `;
+      }
+      throw new Error('Recharts failed to load');
+    }
+
+    const {
+      ResponsiveContainer,
+      LineChart,
+      Line,
+      XAxis,
+      YAxis,
+      Tooltip,
+      CartesianGrid,
+      Legend,
+      ComposedChart,
+      Scatter,
+      Brush,
+    } = RechartsLib;
+
+    // -------------------------------
+    // Section 1: Constants & Config
+    // -------------------------------
+
+    const STRATEGY_TYPES = {
+      BASIC: 'basic',
+      FEAR_GREED: 'fear_greed',
+      MVRV: 'mvrv',
+      MA_DEV: 'ma_dev',
+      AI: 'ai_combined',
+      LUMP: 'lump_sum',
+    };
+
+    const STRATEGY_META = {
+      [STRATEGY_TYPES.BASIC]: { label: '基础定投', color: '#6b8aff' },
+      [STRATEGY_TYPES.FEAR_GREED]: { label: '恐惧贪婪', color: '#f59e0b' },
+      [STRATEGY_TYPES.MVRV]: { label: 'MVRV', color: '#10b981' },
+      [STRATEGY_TYPES.MA_DEV]: { label: '均线偏离', color: '#c084fc' },
+      [STRATEGY_TYPES.AI]: { label: 'AI 综合', color: '#fb7185' },
+      [STRATEGY_TYPES.LUMP]: { label: '一次性买入', color: '#94a3b8' },
+    };
+
+    // Binance spot symbols (default quote: USDT). You can also type a custom symbol.
+    const SYMBOL_PRESETS = [
+      { symbol: 'BTCUSDT', label: 'BTC' },
+      { symbol: 'ETHUSDT', label: 'ETH' },
+      { symbol: 'SOLUSDT', label: 'SOL' },
+      { symbol: 'BNBUSDT', label: 'BNB' },
+      { symbol: 'XRPUSDT', label: 'XRP' },
+      { symbol: 'ADAUSDT', label: 'ADA' },
+      { symbol: 'DOGEUSDT', label: 'DOGE' },
+      { symbol: 'AVAXUSDT', label: 'AVAX' },
+      { symbol: 'DOTUSDT', label: 'DOT' },
+      { symbol: 'MATICUSDT', label: 'MATIC' },
+      { symbol: 'LINKUSDT', label: 'LINK' },
+      { symbol: 'LTCUSDT', label: 'LTC' },
+      { symbol: 'BCHUSDT', label: 'BCH' },
+      { symbol: 'ATOMUSDT', label: 'ATOM' },
+      { symbol: 'NEARUSDT', label: 'NEAR' },
+      { symbol: 'APTUSDT', label: 'APT' },
+      { symbol: 'OPUSDT', label: 'OP' },
+      { symbol: 'ARBUSDT', label: 'ARB' },
+      { symbol: 'SUIUSDT', label: 'SUI' },
+      { symbol: 'INJUSDT', label: 'INJ' },
+      { symbol: 'RUNEUSDT', label: 'RUNE' },
+      { symbol: 'TRXUSDT', label: 'TRX' },
+      { symbol: 'TONUSDT', label: 'TON' },
+    ];
+
+    const FREQUENCY = {
+      daily: { label: '每日', kind: 'daily' },
+      weekly: { label: '每周', kind: 'weekly' },
+      monthly: { label: '每月', kind: 'monthly' },
+    };
+
+    const DEFAULT_CONFIG = {
+      symbol: 'BTCUSDT',
+      startDate: isoDate(addDaysUTC(new Date(), -365 * 2)),
+      endDate: isoDate(new Date()),
+      baseAmount: 100,
+      frequency: 'weekly',
+      selectedStrategies: [
+        STRATEGY_TYPES.BASIC,
+        STRATEGY_TYPES.FEAR_GREED,
+        STRATEGY_TYPES.MVRV,
+        STRATEGY_TYPES.MA_DEV,
+        STRATEGY_TYPES.AI,
+        STRATEGY_TYPES.LUMP,
+      ],
+      autoRun: true,
+
+      // Strategy tuning
+      strengthFearGreed: 1.0,
+      strengthMvrv: 1.0,
+      strengthMaDev: 1.0,
+      wFearGreed: 0.35,
+      wMvrv: 0.35,
+      wMaDev: 0.30,
+
+      // Backtest realism & signal windows
+      feeBps: 10, // 10 bps = 0.10%
+      maPeriod: 200,
+      realizedWindow: 365,
+      mvrvZWindow: 365,
+      mvrvZMinCount: 120,
+    };
+
+    const FEAR_GREED_THRESHOLDS = [
+      { lt: 25, mul: 2.0, label: '极度恐惧' },
+      { lt: 40, mul: 1.5, label: '恐惧' },
+      { lte: 60, mul: 1.0, label: '中性' },
+      { lte: 75, mul: 0.5, label: '贪婪' },
+      { gte: 76, mul: 0.25, label: '极度贪婪' },
+    ];
+
+    // For our proxy Z-score. These buckets match your spec.
+    const MVRV_THRESHOLDS = [
+      { lt: 0, mul: 2.0, label: '极度低估' },
+      { lt: 1, mul: 1.5, label: '低估' },
+      { lte: 3, mul: 1.0, label: '合理' },
+      { lte: 5, mul: 0.5, label: '高估' },
+      { gte: 5.00001, mul: 0.0, label: '极度高估(跳过)' },
+    ];
+
+    const MA_DEV_THRESHOLDS = [
+      { lt: -0.30, mul: 2.5, label: '深度低于均线' },
+      { lt: -0.15, mul: 1.5, label: '低于均线' },
+      { lte: 0.15, mul: 1.0, label: '均线附近' },
+      { lte: 0.30, mul: 0.5, label: '高于均线' },
+      { gte: 0.30001, mul: 0.0, label: '显著高估(跳过)' },
+    ];
+
+    const CACHE_TTL_MS = 6 * 3600 * 1000;
+
+    // -------------------------------
+    // Section 2: Utilities (pure)
+    // -------------------------------
+
+    function clamp(n, a, b) {
+      return Math.max(a, Math.min(b, n));
+    }
+
+    function fmtUSD(v) {
+      if (v == null || Number.isNaN(v)) return '—';
+      return '$' + v.toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+    }
+
+    function fmtPct(v) {
+      if (v == null || Number.isNaN(v)) return '—';
+      const s = (v * 100).toFixed(2) + '%';
+      return v >= 0 ? '+' + s : s;
+    }
+
+    function fmtNum(v, digits = 2) {
+      if (v == null || Number.isNaN(v)) return '—';
+      return Number(v).toFixed(digits);
+    }
+
+    function isoDate(d) {
+      const x = new Date(d);
+      const yyyy = x.getUTCFullYear();
+      const mm = String(x.getUTCMonth() + 1).padStart(2, '0');
+      const dd = String(x.getUTCDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    }
+
+    function parseISODateToUTC(iso) {
+      // Treat as UTC midnight.
+      const [y, m, d] = iso.split('-').map((n) => parseInt(n, 10));
+      return new Date(Date.UTC(y, m - 1, d, 0, 0, 0, 0));
+    }
+
+    function addDaysUTC(date, days) {
+      const d = new Date(date);
+      d.setUTCDate(d.getUTCDate() + days);
+      return d;
+    }
+
+    function addMonthsUTC(date, months) {
+      // Preserve day-of-month as best as possible.
+      const d = new Date(date);
+      const day = d.getUTCDate();
+      d.setUTCDate(1);
+      d.setUTCMonth(d.getUTCMonth() + months);
+      const maxDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+      d.setUTCDate(Math.min(day, maxDay));
+      return d;
+    }
+
+    function rollingSMA(values, window) {
+      const out = new Array(values.length).fill(null);
+      if (window <= 1) return values.map((v) => (v == null ? null : v));
+      let sum = 0;
+      let count = 0;
+      const q = [];
+
+      for (let i = 0; i < values.length; i++) {
+        const v = values[i];
+        q.push(v);
+        if (v != null) {
+          sum += v;
+          count += 1;
+        }
+        if (q.length > window) {
+          const old = q.shift();
+          if (old != null) {
+            sum -= old;
+            count -= 1;
+          }
+        }
+        if (q.length === window && count === window) {
+          out[i] = sum / window;
+        }
+      }
+      return out;
+    }
+
+    function rollingMeanStd(values, window, minCount = window) {
+      const mean = new Array(values.length).fill(null);
+      const std = new Array(values.length).fill(null);
+      const q = [];
+
+      let sum = 0;
+      let sumSq = 0;
+      let count = 0;
+
+      for (let i = 0; i < values.length; i++) {
+        const v = values[i];
+        q.push(v);
+        if (v != null) {
+          sum += v;
+          sumSq += v * v;
+          count += 1;
+        }
+        if (q.length > window) {
+          const old = q.shift();
+          if (old != null) {
+            sum -= old;
+            sumSq -= old * old;
+            count -= 1;
+          }
+        }
+        if (count >= minCount) {
+          const m = sum / count;
+          const variance = Math.max(0, sumSq / count - m * m);
+          mean[i] = m;
+          std[i] = Math.sqrt(variance);
+        }
+      }
+
+      return { mean, std };
+    }
+
+    function bucketMultiplier(value, thresholds, fallbackMul = 1.0) {
+      if (value == null || Number.isNaN(value)) return fallbackMul;
+      for (const t of thresholds) {
+        if (t.lt != null && value < t.lt) return t.mul;
+        if (t.lte != null && value <= t.lte) return t.mul;
+        if (t.gte != null && value >= t.gte) return t.mul;
+      }
+      return fallbackMul;
+    }
+
+    function adjustMultiplier(rawMul, strength) {
+      // If a strategy says "skip" (0), keep it skip.
+      if (rawMul === 0) return 0;
+      const s = clamp(strength, 0, 2);
+      // Strength 0 -> neutral 1. Strength 1 -> raw. Strength 2 -> exaggerate (but keep >=0).
+      const adj = 1 + (rawMul - 1) * s;
+      return Math.max(0, adj);
+    }
+
+    function sleep(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    // -------------------------------
+    // Section 3: Fetching with cache
+    // -------------------------------
+
+    function getCache(key) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return null;
+        const obj = JSON.parse(raw);
+        if (!obj || typeof obj !== 'object') return null;
+        if (Date.now() - obj.ts > CACHE_TTL_MS) return null;
+        return obj.data;
+      } catch {
+        return null;
+      }
+    }
+
+    function setCache(key, data) {
+      try {
+        localStorage.setItem(key, JSON.stringify({ ts: Date.now(), data }));
+      } catch {
+        // ignore
+      }
+    }
+
+    async function fetchWithTimeout(url, ms = 15000) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), ms);
+      try {
+        const resp = await fetch(url, { signal: ctrl.signal });
+        return resp;
+      } finally {
+        clearTimeout(t);
+      }
+    }
+
+    async function tryFetchJson(urls) {
+      let lastErr = null;
+      for (const url of urls) {
+        try {
+          const r = await fetchWithTimeout(url, 15000);
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return await r.json();
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw lastErr || new Error('fetch failed');
+    }
+
+    const BINANCE_KLINES_BASE_URLS = [
+      'https://data-api.binance.vision/api/v3/klines',
+      'https://api.binance.com/api/v3/klines',
+      'https://api1.binance.com/api/v3/klines',
+      'https://api2.binance.com/api/v3/klines',
+      'https://api3.binance.com/api/v3/klines',
+    ];
+
+    function sanitizeSymbol(s) {
+      const raw = String(s || '').toUpperCase().trim();
+      // Binance symbols are uppercase letters + numbers.
+      const cleaned = raw.replace(/[^A-Z0-9]/g, '');
+      return cleaned || 'BTCUSDT';
+    }
+
+    async function fetchPriceData({ symbol, startDateISO, endDateISO }) {
+      const start = parseISODateToUTC(startDateISO);
+      const end = parseISODateToUTC(endDateISO);
+
+      // Extend start for 365d realized + 200d MA.
+      const fromExt = addDaysUTC(start, -420);
+      const fromMs = fromExt.getTime();
+      const toMs = end.getTime() + 24 * 3600 * 1000;
+
+      const sym = sanitizeSymbol(symbol);
+      const key = `bn_price_${sym}_${fromMs}_${toMs}`;
+      const cached = getCache(key);
+      if (cached) return cached;
+
+      const interval = '1d';
+      const limit = 1000;
+      const dayMs = 86400000;
+
+      const all = [];
+      let cursor = fromMs;
+      let loops = 0;
+      while (cursor < toMs && loops < 100) {
+        loops += 1;
+        const qs = `symbol=${encodeURIComponent(sym)}&interval=${interval}&startTime=${cursor}&endTime=${toMs}&limit=${limit}`;
+        const directUrls = BINANCE_KLINES_BASE_URLS.map((base) => `${base}?${qs}`);
+        const urls = [];
+        for (const u of directUrls) {
+          urls.push(u);
+          urls.push(`https://corsproxy.io/?url=${encodeURIComponent(u)}`);
+        }
+
+        const json = await tryFetchJson(urls);
+        if (json && typeof json === 'object' && !Array.isArray(json) && json.msg) {
+          throw new Error(`Binance: ${json.msg}`);
+        }
+        if (!Array.isArray(json) || json.length === 0) break;
+
+        for (const k of json) {
+          // k[0]=openTime, k[4]=close
+          const ts = Number(k[0]);
+          const close = Number.parseFloat(k[4]);
+          if (!Number.isFinite(ts) || !Number.isFinite(close)) continue;
+          all.push({ ts, price: close });
+        }
+
+        const lastOpen = Number(json[json.length - 1][0]);
+        const next = lastOpen + dayMs;
+        if (!Number.isFinite(next) || next <= cursor) break;
+        cursor = next;
+
+        if (json.length < limit) break;
+        // Avoid hammering Binance / proxies.
+        await sleep(180);
+      }
+
+      if (!all.length) throw new Error('Binance 返回价格数据为空');
+
+      all.sort((a, b) => a.ts - b.ts);
+
+      // Deduplicate by day
+      const seen = new Set();
+      const deduped = all.filter((p) => {
+        const day = Math.floor(p.ts / dayMs);
+        if (seen.has(day)) return false;
+        seen.add(day);
+        return true;
+      });
+
+      setCache(key, deduped);
+      return deduped;
+    }
+
+    async function fetchFearGreedHistory({ limitDays }) {
+      const key = `fg_${limitDays}`;
+      const cached = getCache(key);
+      if (cached) return cached;
+
+      const url = `https://api.alternative.me/fcs/fear-and-greed/?limit=${limitDays}&format=json`;
+      const proxyUrl = `https://corsproxy.io/?url=${encodeURIComponent(url)}`;
+
+      let data;
+      try {
+        const json = await tryFetchJson([url, proxyUrl]);
+        data = (json.data || []).map((d) => ({
+          ts: parseInt(d.timestamp, 10) * 1000,
+          value: parseInt(d.value, 10),
+        }));
+        data.sort((a, b) => a.ts - b.ts);
+      } catch {
+        // Best-effort fallback: neutral values.
+        data = [];
+      }
+
+      setCache(key, data);
+      return data;
+    }
+
+    // -------------------------------
+    // Section 4: Align + Signals
+    // -------------------------------
+
+    function buildDailySeries(pricePoints, startISO, endISO) {
+      const start = parseISODateToUTC(startISO);
+      const end = parseISODateToUTC(endISO);
+
+      const startTs = start.getTime();
+      const endTs = end.getTime();
+
+      // dayKey -> last price
+      const byDay = new Map();
+      for (const p of pricePoints) {
+        const day = isoDate(new Date(p.ts));
+        byDay.set(day, p.price);
+      }
+
+      const out = [];
+      let last = null;
+      for (let ts = startTs; ts <= endTs; ts += 86400000) {
+        const day = isoDate(new Date(ts));
+        const px = byDay.has(day) ? byDay.get(day) : last;
+        if (px != null) last = px;
+        out.push({ ts, day, price: px != null ? px : null });
+      }
+      return out;
+    }
+
+    function alignFearGreedToDaily(daily, fgPoints) {
+      const byDay = new Map();
+      for (const d of fgPoints || []) {
+        byDay.set(isoDate(new Date(d.ts)), d.value);
+      }
+      let last = 50;
+      return daily.map((row) => {
+        const v = byDay.has(row.day) ? byDay.get(row.day) : last;
+        if (v != null) last = v;
+        return { ...row, fearGreed: v != null ? v : 50 };
+      });
+    }
+
+    function computeSignals(daily, cfg) {
+      const prices = daily.map((d) => d.price);
+
+      const maPeriod = clamp(Number(cfg?.maPeriod || 200), 10, 800);
+      const realizedWindow = clamp(Number(cfg?.realizedWindow || 365), 30, 1200);
+      const mvrvZWindow = clamp(Number(cfg?.mvrvZWindow || realizedWindow), 30, 1200);
+      const mvrvZMinCount = clamp(Number(cfg?.mvrvZMinCount || 120), 20, mvrvZWindow);
+
+      const ma200 = rollingSMA(prices, maPeriod);
+      const realized365 = rollingSMA(prices, realizedWindow);
+      const ratio = prices.map((p, i) => {
+        const r = realized365[i];
+        if (p == null || r == null || r <= 0) return null;
+        return p / r;
+      });
+
+      // Proxy Z-score over trailing 365 days of ratio.
+      const { mean: ratioMean, std: ratioStd } = rollingMeanStd(ratio, mvrvZWindow, mvrvZMinCount);
+      const mvrvZ = ratio.map((v, i) => {
+        const m = ratioMean[i];
+        const s = ratioStd[i];
+        if (v == null || m == null || s == null || s === 0) return null;
+        return (v - m) / s;
+      });
+
+      const maDev = prices.map((p, i) => {
+        const m = ma200[i];
+        if (p == null || m == null || m <= 0) return null;
+        return (p - m) / m;
+      });
+
+      return daily.map((row, i) => ({
+        ...row,
+        ma200: ma200[i],
+        realized365: realized365[i],
+        mvrvZ: mvrvZ[i],
+        maDeviation: maDev[i],
+      }));
+    }
+
+    // -------------------------------
+    // Section 5: Strategy Engine
+    // -------------------------------
+
+    function buildBuySchedule(daily, frequencyKind) {
+      const days = daily.map((d) => d.day);
+      const set = new Set();
+      if (!days.length) return set;
+
+      if (frequencyKind === 'daily') {
+        for (const day of days) set.add(day);
+        return set;
+      }
+
+      if (frequencyKind === 'weekly') {
+        for (let i = 0; i < days.length; i += 7) set.add(days[i]);
+        return set;
+      }
+
+      // monthly
+      const start = parseISODateToUTC(days[0]);
+      const end = parseISODateToUTC(days[days.length - 1]);
+      let cur = new Date(start);
+      while (cur.getTime() <= end.getTime()) {
+        set.add(isoDate(cur));
+        cur = addMonthsUTC(cur, 1);
+      }
+      return set;
+    }
+
+    function runBacktest({ daily, cfg, baselineBuyCount }) {
+      const buySet = buildBuySchedule(daily, cfg.frequency);
+      const baselineTotal = cfg.baseAmount * baselineBuyCount;
+      const feeBps = clamp(Number(cfg.feeBps || 0), 0, 200);
+      const feeFactor = 1 - feeBps / 10000;
+
+      const weights = normalizeWeights({
+        wFearGreed: cfg.wFearGreed,
+        wMvrv: cfg.wMvrv,
+        wMaDev: cfg.wMaDev,
+      });
+
+      const rows = daily.map((d) => {
+        const fgRaw = bucketMultiplier(d.fearGreed, FEAR_GREED_THRESHOLDS, 1.0);
+        const mvrvRaw = bucketMultiplier(d.mvrvZ, MVRV_THRESHOLDS, 1.0);
+        const maRaw = bucketMultiplier(d.maDeviation, MA_DEV_THRESHOLDS, 1.0);
+
+        const fgMul = adjustMultiplier(fgRaw, cfg.strengthFearGreed);
+        const mvrvMul = adjustMultiplier(mvrvRaw, cfg.strengthMvrv);
+        const maMul = adjustMultiplier(maRaw, cfg.strengthMaDev);
+
+        const combined =
+          weights.wFearGreed * fgMul +
+          weights.wMvrv * mvrvMul +
+          weights.wMaDev * maMul;
+
+        return {
+          ...d,
+          fgMul,
+          mvrvMul,
+          maMul,
+          combinedMul: combined,
+          buy: buySet.has(d.day),
+        };
+      });
+
+      function simulate(strategyType) {
+        let invested = 0;
+        let coins = 0;
+
+        const series = [];
+        const buys = [];
+
+        const firstIdx = rows.findIndex((r) => r.price != null);
+        const firstPrice = firstIdx >= 0 ? rows[firstIdx].price : null;
+
+        if (strategyType === STRATEGY_TYPES.LUMP) {
+          if (firstPrice == null) {
+            return { series: [], buys: [], metrics: null };
+          }
+          invested = baselineTotal;
+          coins = (baselineTotal * feeFactor) / firstPrice;
+          buys.push({
+            ts: rows[firstIdx].ts,
+            day: rows[firstIdx].day,
+            price: firstPrice,
+            invest: baselineTotal,
+            mul: 1.0,
+          });
+        }
+
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i];
+          const price = r.price;
+          let contribution = 0;
+          let mul = 0;
+
+          if (strategyType !== STRATEGY_TYPES.LUMP && r.buy && price != null) {
+            if (strategyType === STRATEGY_TYPES.BASIC) mul = 1.0;
+            if (strategyType === STRATEGY_TYPES.FEAR_GREED) mul = r.fgMul;
+            if (strategyType === STRATEGY_TYPES.MVRV) mul = r.mvrvMul;
+            if (strategyType === STRATEGY_TYPES.MA_DEV) mul = r.maMul;
+            if (strategyType === STRATEGY_TYPES.AI) mul = r.combinedMul;
+
+            contribution = cfg.baseAmount * mul;
+            if (contribution > 0) {
+              const delta = (contribution * feeFactor) / price;
+              invested += contribution;
+              coins += delta;
+              buys.push({ ts: r.ts, day: r.day, price, invest: contribution, mul });
+            }
+          }
+
+          const value = price != null ? coins * price : null;
+          series.push({
+            ts: r.ts,
+            day: r.day,
+            price,
+            value,
+            invested,
+            coins,
+            contribution,
+            mul,
+          });
+        }
+
+        const metrics = computeMetrics(series);
+        return { series, buys, metrics };
+      }
+
+      const all = {
+        baselineTotal,
+        buyCount: baselineBuyCount,
+        rows,
+        byStrategy: {},
+      };
+
+      for (const st of cfg.selectedStrategies) {
+        all.byStrategy[st] = simulate(st);
+      }
+
+      return all;
+    }
+
+    function normalizeWeights({ wFearGreed, wMvrv, wMaDev }) {
+      const a = Math.max(0, Number(wFearGreed) || 0);
+      const b = Math.max(0, Number(wMvrv) || 0);
+      const c = Math.max(0, Number(wMaDev) || 0);
+      const s = a + b + c;
+      if (s === 0) return { wFearGreed: 0.35, wMvrv: 0.35, wMaDev: 0.30 };
+      return { wFearGreed: a / s, wMvrv: b / s, wMaDev: c / s };
+    }
+
+    function computeMetrics(series) {
+      if (!series.length) return null;
+      const last = series[series.length - 1];
+      if (last.value == null || last.invested <= 0) {
+        return {
+          totalInvested: last.invested,
+          finalValue: last.value,
+          totalReturn: null,
+          annualizedReturn: null,
+          maxDrawdown: null,
+          sharpe: null,
+          buyCount: series.filter((s) => s.contribution > 0).length,
+          avgCost: last.coins > 0 ? last.invested / last.coins : null,
+          coins: last.coins,
+        };
+      }
+
+      const totalInvested = last.invested;
+      const finalValue = last.value;
+      const totalReturn = (finalValue - totalInvested) / totalInvested;
+
+      const startTs = series[0].ts;
+      const endTs = last.ts;
+      const days = Math.max(1, (endTs - startTs) / 86400000);
+      const years = days / 365.25;
+      const annualizedReturn = years > 0 ? Math.pow(finalValue / totalInvested, 1 / years) - 1 : null;
+
+      // Max drawdown on the value curve.
+      let peak = -Infinity;
+      let maxDD = 0;
+      for (const s of series) {
+        if (s.value == null) continue;
+        peak = Math.max(peak, s.value);
+        if (peak > 0) {
+          const dd = (peak - s.value) / peak;
+          maxDD = Math.max(maxDD, dd);
+        }
+      }
+
+      // Sharpe: approximate daily return excluding contributions.
+      const rets = [];
+      for (let i = 1; i < series.length; i++) {
+        const prev = series[i - 1];
+        const cur = series[i];
+        if (prev.value == null || cur.value == null) continue;
+        const denom = Math.max(1e-9, prev.value + cur.contribution);
+        const r = (cur.value - prev.value - cur.contribution) / denom;
+        if (Number.isFinite(r)) rets.push(r);
+      }
+      const sharpe = computeSharpe(rets);
+
+      return {
+        totalInvested,
+        finalValue,
+        totalReturn,
+        annualizedReturn,
+        maxDrawdown: maxDD,
+        sharpe,
+        buyCount: series.filter((s) => s.contribution > 0).length,
+        avgCost: last.coins > 0 ? last.invested / last.coins : null,
+        coins: last.coins,
+      };
+    }
+
+    function computeSharpe(dailyReturns) {
+      if (!dailyReturns || dailyReturns.length < 30) return null;
+      const n = dailyReturns.length;
+      const mean = dailyReturns.reduce((s, x) => s + x, 0) / n;
+      const variance = dailyReturns.reduce((s, x) => s + (x - mean) * (x - mean), 0) / (n - 1);
+      const std = Math.sqrt(Math.max(0, variance));
+      if (std === 0) return null;
+      return (mean / std) * Math.sqrt(365);
+    }
+
+    // -------------------------------
+    // Section 6: UI Components
+    // -------------------------------
+
+    function Pill({ children }) {
+      return (
+        <span className="tag px-2.5 py-1 mono text-[10px] tracking-wider text-ink-500">
+          {children}
+        </span>
+      );
+    }
+
+    function Badge({ label, value, hint, tone = 'neutral' }) {
+      const toneCls =
+        tone === 'gain'
+          ? 'text-gain'
+          : tone === 'loss'
+          ? 'text-loss'
+          : 'text-white';
+
+      return (
+        <div className="kpi p-3">
+          <div className="mono text-[10px] uppercase tracking-widest text-ink-500">{label}</div>
+          <div className={`mono text-[14px] font-semibold mt-1 ${toneCls}`}>{value}</div>
+          {hint ? <div className="mono text-[10px] text-ink-600 mt-1">{hint}</div> : null}
+        </div>
+      );
+    }
+
+    function ConfigPanel({ cfg, onCfg, onRun, loading }) {
+      const set = (k, v) => onCfg({ ...cfg, [k]: v });
+
+      const weightNorm = normalizeWeights({
+        wFearGreed: cfg.wFearGreed,
+        wMvrv: cfg.wMvrv,
+        wMaDev: cfg.wMaDev,
+      });
+
+      return (
+        <div className="card p-5 space-y-5 rise">
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="mono text-[10px] uppercase tracking-widest text-ink-500">配置</div>
+              <div className="mono text-xs text-white">回测参数</div>
+            </div>
+            <div className="flex gap-2">
+              <button
+                className="btn2 mono text-[11px] px-3 py-2 rounded"
+                onClick={() => {
+                  try {
+                    localStorage.clear();
+                    onRun();
+                  } catch {
+                    onRun();
+                  }
+                }}
+                title="清空 localStorage 缓存后重新运行"
+                disabled={loading}
+              >
+                清缓存
+              </button>
+              <button
+                className="btn mono text-[11px] px-3 py-2 rounded"
+                onClick={onRun}
+                disabled={loading || !cfg.selectedStrategies.length}
+              >
+                {loading ? '计算中...' : '运行回测'}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="mono text-[10px] uppercase tracking-widest text-ink-500">交易对（Binance Spot）</div>
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={cfg.symbol}
+                onChange={(e) => set('symbol', e.target.value)}
+                className="bg-ink-800 border border-white/10 rounded px-2 py-2 mono text-[12px] text-white focus:outline-none focus:border-gain/50"
+                disabled={loading}
+              >
+                {SYMBOL_PRESETS.map((s) => (
+                  <option key={s.symbol} value={s.symbol}>
+                    {s.label} ({s.symbol})
+                  </option>
+                ))}
+              </select>
+              <input
+                value={cfg.symbol}
+                onChange={(e) => set('symbol', sanitizeSymbol(e.target.value))}
+                className="bg-ink-800 border border-white/10 rounded px-2 py-2 mono text-[12px] text-white focus:outline-none focus:border-gain/50"
+                placeholder="自定义，例如 BTCUSDT"
+                disabled={loading}
+              />
+            </div>
+            <div className="mono text-[10px] text-ink-600 leading-relaxed">
+              如果你当前网络无法直连 Binance，我们会自动尝试多个域名并通过代理兜底。
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <div className="mono text-[10px] uppercase tracking-widest text-ink-500 mb-1">起始</div>
+              <input
+                type="date"
+                value={cfg.startDate}
+                onChange={(e) => set('startDate', e.target.value)}
+                className="w-full bg-ink-800 border border-white/10 rounded px-2 py-2 mono text-[12px] text-white focus:outline-none focus:border-gain/50"
+                disabled={loading}
+              />
+            </div>
+            <div>
+              <div className="mono text-[10px] uppercase tracking-widest text-ink-500 mb-1">结束</div>
+              <input
+                type="date"
+                value={cfg.endDate}
+                onChange={(e) => set('endDate', e.target.value)}
+                className="w-full bg-ink-800 border border-white/10 rounded px-2 py-2 mono text-[12px] text-white focus:outline-none focus:border-gain/50"
+                disabled={loading}
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between">
+              <div className="mono text-[10px] uppercase tracking-widest text-ink-500">每期投入</div>
+              <div className="mono text-[12px] text-gain">${cfg.baseAmount}</div>
+            </div>
+            <input
+              type="range"
+              min="10"
+              max="1000"
+              step="10"
+              value={cfg.baseAmount}
+              onChange={(e) => set('baseAmount', parseInt(e.target.value, 10))}
+              className="w-full"
+              disabled={loading}
+            />
+            <div className="flex justify-between mono text-[10px] text-ink-600">
+              <span>$10</span>
+              <span>$1000</span>
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between">
+              <div className="mono text-[10px] uppercase tracking-widest text-ink-500">手续费（单边）</div>
+              <div className="mono text-[12px] text-white">{fmtNum(cfg.feeBps / 100, 2)}%</div>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="50"
+              step="1"
+              value={cfg.feeBps}
+              onChange={(e) => set('feeBps', parseInt(e.target.value, 10))}
+              className="w-full"
+              disabled={loading}
+            />
+            <div className="flex justify-between mono text-[10px] text-ink-600">
+              <span>0%</span>
+              <span>0.50%</span>
+            </div>
+          </div>
+
+          <div>
+            <div className="mono text-[10px] uppercase tracking-widest text-ink-500 mb-2">频率</div>
+            <div className="flex gap-2">
+              {Object.entries(FREQUENCY).map(([k, v]) => (
+                <button
+                  key={k}
+                  className={
+                    'mono text-[12px] px-3 py-2 rounded border transition flex-1 ' +
+                    (cfg.frequency === k
+                      ? 'bg-gain/10 border-gain/40 text-gain'
+                      : 'bg-ink-800 border-white/10 text-ink-500 hover:border-white/20')
+                  }
+                  onClick={() => set('frequency', k)}
+                  disabled={loading}
+                >
+                  {v.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <div className="mono text-[10px] uppercase tracking-widest text-ink-500">策略选择</div>
+              <label className="flex items-center gap-2 mono text-[10px] text-ink-600">
+                <input
+                  type="checkbox"
+                  checked={cfg.autoRun}
+                  onChange={(e) => set('autoRun', e.target.checked)}
+                  disabled={loading}
+                />
+                自动更新
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {Object.values(STRATEGY_TYPES).map((st) => {
+                const active = cfg.selectedStrategies.includes(st);
+                const meta = STRATEGY_META[st];
+                return (
+                  <label
+                    key={st}
+                    className={
+                      'flex items-center gap-2 px-3 py-2 rounded border cursor-pointer transition ' +
+                      (active
+                        ? 'bg-white/5 border-white/15'
+                        : 'bg-ink-850 border-white/10 hover:border-white/20')
+                    }
+                  >
+                    <input
+                      type="checkbox"
+                      checked={active}
+                      onChange={() => {
+                        const next = active
+                          ? cfg.selectedStrategies.filter((x) => x !== st)
+                          : [...cfg.selectedStrategies, st];
+                        set('selectedStrategies', next);
+                      }}
+                      disabled={loading}
+                    />
+                    <span className="mono text-[12px]" style={{ color: active ? meta.color : '#9ca3af' }}>
+                      {meta.label}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="border-t border-white/10 pt-4 space-y-4">
+            <div>
+              <div className="mono text-[10px] uppercase tracking-widest text-ink-500 mb-2">信号窗口</div>
+              <div className="grid grid-cols-2 gap-2">
+                <NumberBox
+                  label="MA 周期"
+                  value={cfg.maPeriod}
+                  onChange={(v) => set('maPeriod', v)}
+                  min={10}
+                  max={800}
+                  suffix="天"
+                />
+                <NumberBox
+                  label="Realized"
+                  value={cfg.realizedWindow}
+                  onChange={(v) => set('realizedWindow', v)}
+                  min={30}
+                  max={1200}
+                  suffix="天"
+                />
+                <NumberBox
+                  label="MVRV Z 窗口"
+                  value={cfg.mvrvZWindow}
+                  onChange={(v) => set('mvrvZWindow', v)}
+                  min={30}
+                  max={1200}
+                  suffix="天"
+                />
+                <NumberBox
+                  label="Z 最小样本"
+                  value={cfg.mvrvZMinCount}
+                  onChange={(v) => set('mvrvZMinCount', v)}
+                  min={20}
+                  max={365}
+                  suffix="天"
+                />
+              </div>
+              <div className="mono text-[10px] text-ink-600 mt-2 leading-relaxed">
+                MVRV 为近似（价格 vs realized rolling mean），Z 为 rolling z-score。窗口越大信号越平滑但更慢。
+              </div>
+            </div>
+
+            <div>
+              <div className="mono text-[10px] uppercase tracking-widest text-ink-500 mb-2">策略强度</div>
+              <Slider
+                label="恐惧贪婪"
+                value={cfg.strengthFearGreed}
+                onChange={(v) => set('strengthFearGreed', v)}
+              />
+              <Slider label="MVRV" value={cfg.strengthMvrv} onChange={(v) => set('strengthMvrv', v)} />
+              <Slider label="均线偏离" value={cfg.strengthMaDev} onChange={(v) => set('strengthMaDev', v)} />
+            </div>
+
+            <div>
+              <div className="mono text-[10px] uppercase tracking-widest text-ink-500 mb-2">AI 权重（自动归一化）</div>
+              <Weight
+                label="恐惧贪婪"
+                color={STRATEGY_META[STRATEGY_TYPES.FEAR_GREED].color}
+                value={cfg.wFearGreed}
+                onChange={(v) => set('wFearGreed', v)}
+                norm={weightNorm.wFearGreed}
+              />
+              <Weight
+                label="MVRV"
+                color={STRATEGY_META[STRATEGY_TYPES.MVRV].color}
+                value={cfg.wMvrv}
+                onChange={(v) => set('wMvrv', v)}
+                norm={weightNorm.wMvrv}
+              />
+              <Weight
+                label="均线偏离"
+                color={STRATEGY_META[STRATEGY_TYPES.MA_DEV].color}
+                value={cfg.wMaDev}
+                onChange={(v) => set('wMaDev', v)}
+                norm={weightNorm.wMaDev}
+              />
+            </div>
+          </div>
+
+          <div className="mono text-[10px] text-ink-600 leading-relaxed">
+            数据源：Binance Klines（价格）与 Alternative.me（恐惧贪婪）。MVRV 为近似（价格 vs realized rolling mean），用于策略演示。
+          </div>
+        </div>
+      );
+    }
+
+    function NumberBox({ label, value, onChange, min, max, suffix }) {
+      const v = Number(value) || 0;
+      return (
+        <div className="bg-ink-850 border border-white/10 rounded p-2">
+          <div className="flex items-center justify-between">
+            <div className="mono text-[10px] text-ink-500">{label}</div>
+            <div className="mono text-[10px] text-white">
+              {v}
+              {suffix || ''}
+            </div>
+          </div>
+          <input
+            type="range"
+            min={min}
+            max={max}
+            step="1"
+            value={v}
+            onChange={(e) => onChange(parseInt(e.target.value, 10))}
+            className="w-full"
+          />
+        </div>
+      );
+    }
+
+    function Slider({ label, value, onChange }) {
+      return (
+        <div className="mb-3">
+          <div className="flex items-center justify-between">
+            <div className="mono text-[11px] text-ink-500">{label}</div>
+            <div className="mono text-[11px] text-white">{fmtNum(value, 2)}x</div>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="2"
+            step="0.05"
+            value={value}
+            onChange={(e) => onChange(parseFloat(e.target.value))}
+            className="w-full"
+          />
+        </div>
+      );
+    }
+
+    function Weight({ label, value, onChange, color, norm }) {
+      return (
+        <div className="mb-3">
+          <div className="flex items-center justify-between">
+            <div className="mono text-[11px]" style={{ color: '#9ca3af' }}>{label}</div>
+            <div className="flex items-center gap-2">
+              <span className="mono text-[10px] text-ink-600">raw {fmtNum(value, 2)}</span>
+              <span className="mono text-[11px]" style={{ color }}>{fmtNum(norm, 2)}</span>
+            </div>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.01"
+            value={value}
+            onChange={(e) => onChange(parseFloat(e.target.value))}
+            className="w-full"
+          />
+        </div>
+      );
+    }
+
+    function LoadingPanel({ title, detail }) {
+      return (
+        <div className="card p-10 flex flex-col items-center justify-center gap-4 rise">
+          <div className="relative">
+            <div className="w-16 h-16 rounded-full border border-white/15"></div>
+            <div className="absolute inset-0 w-16 h-16 rounded-full border-2 border-transparent border-t-gain animate-spin"></div>
+          </div>
+          <div className="mono text-[12px] uppercase tracking-widest text-ink-500">{title}</div>
+          {detail ? <div className="mono text-[11px] text-ink-600">{detail}</div> : null}
+        </div>
+      );
+    }
+
+    function ErrorPanel({ error, onRetry }) {
+      return (
+        <div className="card p-10 flex flex-col items-center justify-center gap-4 rise">
+          <div className="mono text-[12px] text-loss">数据获取失败</div>
+          <div className="mono text-[11px] text-ink-600 text-center leading-relaxed max-w-xl">{error}</div>
+          <button className="btn mono text-[11px] px-4 py-2 rounded" onClick={onRetry}>
+            重试
+          </button>
+          <div className="mono text-[10px] text-ink-600 text-center max-w-xl">
+            如果 Binance API 在你的网络环境下无法访问，建议先刷新页面，或稍后重试。
+          </div>
+        </div>
+      );
+    }
+
+    function PriceChart({ dailyRows, byStrategy }) {
+      if (!dailyRows?.length) return null;
+
+      const data = dailyRows
+        .filter((d) => d.price != null)
+        .map((d) => ({ ts: d.ts, day: d.day, price: d.price }));
+
+      // Buy points per strategy.
+      const buyScatters = Object.entries(byStrategy || {}).map(([k, v]) => {
+        const meta = STRATEGY_META[k];
+        const pts = (v.buys || []).map((b) => ({ ts: b.ts, price: b.price, invest: b.invest, mul: b.mul, day: b.day }));
+        return { key: k, meta, pts };
+      });
+
+      return (
+        <div className="h-[360px]">
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart data={data} margin={{ top: 10, right: 18, bottom: 10, left: 0 }}>
+              <CartesianGrid stroke="rgba(255,255,255,0.05)" />
+              <XAxis
+                xAxisId="x"
+                dataKey="ts"
+                type="number"
+                scale="time"
+                domain={['dataMin', 'dataMax']}
+                tickFormatter={(ts) => isoDate(new Date(ts))}
+                minTickGap={48}
+                stroke="rgba(255,255,255,0.25)"
+                tick={{ fill: 'rgba(255,255,255,0.50)', fontFamily: 'JetBrains Mono', fontSize: 10 }}
+              />
+              <YAxis
+                yAxisId="p"
+                type="number"
+                domain={['auto', 'auto']}
+                tickFormatter={(v) => (v >= 1000 ? '$' + Math.round(v / 1000) + 'k' : '$' + Math.round(v))}
+                stroke="rgba(255,255,255,0.25)"
+                tick={{ fill: 'rgba(255,255,255,0.50)', fontFamily: 'JetBrains Mono', fontSize: 10 }}
+              />
+              <Tooltip
+                contentStyle={{
+                  background: 'rgba(13,18,32,0.96)',
+                  border: '1px solid rgba(255,255,255,0.10)',
+                  borderRadius: 10,
+                }}
+                labelFormatter={(ts) => isoDate(new Date(ts))}
+                formatter={(val, name) => {
+                  if (name === 'price') return [fmtUSD(val), '价格'];
+                  return [val, name];
+                }}
+              />
+              <Legend wrapperStyle={{ fontFamily: 'JetBrains Mono', fontSize: 10, color: 'rgba(255,255,255,0.60)' }} />
+
+              <Line
+                xAxisId="x"
+                yAxisId="p"
+                type="monotone"
+                dataKey="price"
+                name="价格"
+                dot={false}
+                stroke="rgba(255,255,255,0.30)"
+                strokeWidth={1.5}
+              />
+
+              {buyScatters.map(({ key, meta, pts }) => (
+                <Scatter
+                  key={key}
+                  xAxisId="x"
+                  yAxisId="p"
+                  dataKey="price"
+                  name={meta?.label || key}
+                  data={pts}
+                  fill={meta?.color || '#9ca3af'}
+                  line={false}
+                  shape={(props) => {
+                    const { cx, cy, payload } = props;
+                    if (cx == null || cy == null) return null;
+                    const r = clamp(2 + Math.log10(Math.max(1, payload.invest || 1)) * 1.3, 2, 7);
+                    return (
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={r}
+                        fill={meta?.color || '#9ca3af'}
+                        fillOpacity={0.85}
+                        stroke="rgba(0,0,0,0.4)"
+                        strokeWidth={1}
+                      />
+                    );
+                  }}
+                />
+              ))}
+
+              <Brush
+                dataKey="ts"
+                height={22}
+                travellerWidth={10}
+                stroke="rgba(16,185,129,0.45)"
+                tickFormatter={(ts) => isoDate(new Date(ts)).slice(0, 7)}
+              />
+            </ComposedChart>
+          </ResponsiveContainer>
+        </div>
+      );
+    }
+
+    function PortfolioChart({ portfolioChartData, enabledStrategies }) {
+      if (!portfolioChartData?.length) return null;
+
+      return (
+        <div className="h-[320px]">
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={portfolioChartData} margin={{ top: 10, right: 18, bottom: 10, left: 0 }}>
+              <CartesianGrid stroke="rgba(255,255,255,0.05)" />
+              <XAxis
+                xAxisId="x"
+                dataKey="ts"
+                type="number"
+                scale="time"
+                domain={['dataMin', 'dataMax']}
+                tickFormatter={(ts) => isoDate(new Date(ts))}
+                minTickGap={48}
+                stroke="rgba(255,255,255,0.25)"
+                tick={{ fill: 'rgba(255,255,255,0.50)', fontFamily: 'JetBrains Mono', fontSize: 10 }}
+              />
+              <YAxis
+                yAxisId="v"
+                type="number"
+                tickFormatter={(v) => (v >= 10000 ? '$' + (v / 1000).toFixed(0) + 'k' : '$' + Math.round(v))}
+                stroke="rgba(255,255,255,0.25)"
+                tick={{ fill: 'rgba(255,255,255,0.50)', fontFamily: 'JetBrains Mono', fontSize: 10 }}
+              />
+              <Tooltip
+                contentStyle={{
+                  background: 'rgba(13,18,32,0.96)',
+                  border: '1px solid rgba(255,255,255,0.10)',
+                  borderRadius: 10,
+                }}
+                labelFormatter={(ts) => isoDate(new Date(ts))}
+                formatter={(val, name) => [fmtUSD(val), name]}
+              />
+              <Legend wrapperStyle={{ fontFamily: 'JetBrains Mono', fontSize: 10, color: 'rgba(255,255,255,0.60)' }} />
+
+              {enabledStrategies.map((st) => {
+                const meta = STRATEGY_META[st];
+                return (
+                  <Line
+                    key={st}
+                    type="monotone"
+                    dataKey={st}
+                    name={meta.label}
+                    dot={false}
+                    stroke={meta.color}
+                    strokeWidth={2}
+                    isAnimationActive={false}
+                    xAxisId="x"
+                    yAxisId="v"
+                  />
+                );
+              })}
+
+              <Brush
+                dataKey="ts"
+                height={22}
+                travellerWidth={10}
+                stroke="rgba(16,185,129,0.45)"
+                tickFormatter={(ts) => isoDate(new Date(ts)).slice(0, 7)}
+              />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      );
+    }
+
+    function SignalChart({ signalChartData }) {
+      if (!signalChartData?.length) return null;
+      return (
+        <div className="h-[240px]">
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={signalChartData} margin={{ top: 10, right: 18, bottom: 10, left: 0 }}>
+              <CartesianGrid stroke="rgba(255,255,255,0.05)" />
+              <XAxis
+                xAxisId="x"
+                dataKey="ts"
+                type="number"
+                scale="time"
+                domain={['dataMin', 'dataMax']}
+                tickFormatter={(ts) => isoDate(new Date(ts))}
+                minTickGap={48}
+                stroke="rgba(255,255,255,0.25)"
+                tick={{ fill: 'rgba(255,255,255,0.50)', fontFamily: 'JetBrains Mono', fontSize: 10 }}
+              />
+              <YAxis
+                yAxisId="fg"
+                domain={[0, 100]}
+                stroke="rgba(255,255,255,0.25)"
+                tick={{ fill: 'rgba(255,255,255,0.50)', fontFamily: 'JetBrains Mono', fontSize: 10 }}
+              />
+              <YAxis
+                yAxisId="z"
+                orientation="right"
+                stroke="rgba(255,255,255,0.20)"
+                tick={{ fill: 'rgba(255,255,255,0.45)', fontFamily: 'JetBrains Mono', fontSize: 10 }}
+              />
+              <Tooltip
+                contentStyle={{
+                  background: 'rgba(13,18,32,0.96)',
+                  border: '1px solid rgba(255,255,255,0.10)',
+                  borderRadius: 10,
+                }}
+                labelFormatter={(ts) => isoDate(new Date(ts))}
+                formatter={(val, name) => {
+                  if (name === 'fearGreed') return [val, '恐惧贪婪(0-100)'];
+                  if (name === 'mvrvZ') return [fmtNum(val, 2), 'MVRV Z'];
+                  if (name === 'maDeviationPct') return [fmtNum(val, 2) + '%', '均线偏离'];
+                  if (name === 'combinedMul') return [fmtNum(val, 2) + 'x', 'AI 乘数'];
+                  return [val, name];
+                }}
+              />
+              <Legend wrapperStyle={{ fontFamily: 'JetBrains Mono', fontSize: 10, color: 'rgba(255,255,255,0.60)' }} />
+
+              <Line xAxisId="x" yAxisId="fg" type="monotone" dataKey="fearGreed" name="恐惧贪婪" dot={false} stroke="#f59e0b" strokeWidth={1.5} />
+              <Line xAxisId="x" yAxisId="z" type="monotone" dataKey="mvrvZ" name="MVRV Z" dot={false} stroke="#10b981" strokeWidth={1.5} />
+              <Line xAxisId="x" yAxisId="z" type="monotone" dataKey="maDeviationPct" name="均线偏离(%)" dot={false} stroke="#c084fc" strokeWidth={1.5} />
+              <Line xAxisId="x" yAxisId="z" type="monotone" dataKey="combinedMul" name="AI 乘数" dot={false} stroke="#fb7185" strokeWidth={2} />
+
+              <Brush
+                dataKey="ts"
+                height={22}
+                travellerWidth={10}
+                stroke="rgba(16,185,129,0.45)"
+                tickFormatter={(ts) => isoDate(new Date(ts)).slice(0, 7)}
+              />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      );
+    }
+
+    function ResultsTable({ enabledStrategies, byStrategy, baselineTotal }) {
+      const metricsBy = {};
+      for (const st of enabledStrategies) {
+        metricsBy[st] = byStrategy[st]?.metrics || null;
+      }
+
+      const rows = [
+        { label: '总投入', key: 'totalInvested', fmt: (v) => fmtUSD(v) },
+        { label: '最终价值', key: 'finalValue', fmt: (v) => fmtUSD(v) },
+        { label: '总回报率', key: 'totalReturn', fmt: (v) => fmtPct(v), tone: 'return' },
+        { label: '年化回报', key: 'annualizedReturn', fmt: (v) => fmtPct(v), tone: 'return' },
+        { label: '最大回撤', key: 'maxDrawdown', fmt: (v) => (v == null ? '—' : fmtPct(-v)), tone: 'dd' },
+        { label: 'Sharpe', key: 'sharpe', fmt: (v) => fmtNum(v, 2) },
+        { label: '买入次数', key: 'buyCount', fmt: (v) => (v == null ? '—' : String(v)) },
+        { label: '平均成本', key: 'avgCost', fmt: (v) => fmtUSD(v) },
+        { label: '持有数量', key: 'coins', fmt: (v) => fmtNum(v, 6) },
+      ];
+
+      const bestReturn = Math.max(
+        ...enabledStrategies
+          .map((st) => metricsBy[st]?.totalReturn)
+          .filter((x) => typeof x === 'number')
+          .map((x) => x)
+      );
+
+      return (
+        <div className="card p-4 overflow-x-auto rise" style={{ animationDelay: '0.05s' }}>
+          <div className="flex items-center justify-between mb-3">
+            <div className="mono text-[10px] uppercase tracking-widest text-ink-500">策略对比</div>
+            <div className="flex items-center gap-2">
+              <Pill>lump sum 投入 = 基础定投总投入 {fmtUSD(baselineTotal)}</Pill>
+            </div>
+          </div>
+
+          <table className="w-full mono text-[11px]">
+            <thead>
+              <tr className="border-b border-white/10">
+                <th className="text-left py-2 text-ink-500 text-[10px] uppercase tracking-widest">指标</th>
+                {enabledStrategies.map((st) => {
+                  const meta = STRATEGY_META[st];
+                  return (
+                    <th key={st} className="text-right py-2 px-2">
+                      <span
+                        className="px-2 py-1 rounded border"
+                        style={{
+                          borderColor: meta.color + '40',
+                          background: meta.color + '14',
+                          color: meta.color,
+                          fontSize: 10,
+                        }}
+                      >
+                        {meta.label}
+                      </span>
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.key} className="border-b border-white/5 hover:bg-white/5 transition">
+                  <td className="py-2 text-ink-500 text-[10px] uppercase tracking-widest">{row.label}</td>
+                  {enabledStrategies.map((st) => {
+                    const m = metricsBy[st];
+                    const v = m ? m[row.key] : null;
+                    const isBest = row.key === 'totalReturn' && typeof v === 'number' && v === bestReturn;
+                    const tone =
+                      row.tone === 'return'
+                        ? typeof v === 'number'
+                          ? v >= 0
+                            ? 'text-gain'
+                            : 'text-loss'
+                          : 'text-white'
+                        : row.tone === 'dd'
+                        ? 'text-loss/90'
+                        : 'text-white';
+
+                    return (
+                      <td key={st} className={`text-right py-2 px-2 ${tone} ${isBest ? 'font-bold' : ''}`}>
+                        {isBest ? <span className="text-gain mr-1">*</span> : null}
+                        {row.fmt(v)}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+
+    function StrategyCards() {
+      const cards = [
+        {
+          title: '恐惧贪婪加权',
+          accent: STRATEGY_META[STRATEGY_TYPES.FEAR_GREED].color,
+          logic: '极度恐惧(<25) 2.0x | 恐惧(25-40) 1.5x | 中性(40-60) 1.0x | 贪婪(60-75) 0.5x | 极度贪婪(>75) 0.25x',
+          desc: '用情绪作为逆向信号：恐慌阶段提高买入预算，热度过高时降低节奏。',
+        },
+        {
+          title: 'MVRV 动态调整(近似)',
+          accent: STRATEGY_META[STRATEGY_TYPES.MVRV].color,
+          logic: 'Z<0 2.0x | Z 0-1 1.5x | Z 1-3 1.0x | Z 3-5 0.5x | Z>5 跳过',
+          desc: '用价格相对 365 日滚动均价的“估值偏离”来调仓，属于简化版演示。',
+        },
+        {
+          title: '均线偏离策略(200 日)',
+          accent: STRATEGY_META[STRATEGY_TYPES.MA_DEV].color,
+          logic: '偏离<-30% 2.5x | -30%~-15% 1.5x | -15%~+15% 1.0x | +15%~+30% 0.5x | >+30% 跳过',
+          desc: '把长期均线当作趋势锚：越偏离越倾向做均值回归式加仓。',
+        },
+        {
+          title: 'AI 综合策略(加权平均)',
+          accent: STRATEGY_META[STRATEGY_TYPES.AI].color,
+          logic: 'combined = w_fg * FG + w_mvrv * MVRV + w_ma * MA（权重会自动归一化）',
+          desc: '融合多个信号减少噪声；权重不是“预测”，而是风险偏好选择。',
+        },
+      ];
+
+      return (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 rise" style={{ animationDelay: '0.08s' }}>
+          {cards.map((c) => (
+            <div key={c.title} className="card p-4" style={{ borderLeft: `2px solid ${c.accent}55` }}>
+              <div className="mono text-[12px] font-semibold" style={{ color: c.accent }}>
+                {c.title}
+              </div>
+              <div className="mono text-[10px] text-ink-500 mt-2 bg-black/20 border border-white/10 rounded px-2 py-2 leading-relaxed">
+                {c.logic}
+              </div>
+              <div className="text-[12px] text-ink-500 mt-2 leading-relaxed">{c.desc}</div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    // -------------------------------
+    // Section 7: App
+    // -------------------------------
+
+    function App() {
+      const [cfg, setCfg] = useState(loadConfig());
+      const [loading, setLoading] = useState(false);
+      const [error, setError] = useState(null);
+      const [hasRun, setHasRun] = useState(false);
+
+      const [dailyRows, setDailyRows] = useState(null);
+      const [backtest, setBacktest] = useState(null);
+
+      // Persist config
+      useEffect(() => {
+        try {
+          localStorage.setItem('ai_dca_cfg_v2', JSON.stringify(cfg));
+        } catch {
+          // ignore
+        }
+      }, [cfg]);
+
+      // Auto-run with debounce
+      const debounceRef = useRef(null);
+      useEffect(() => {
+        if (!cfg.autoRun) return;
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+        debounceRef.current = setTimeout(() => {
+          run();
+        }, 600);
+        return () => {
+          if (debounceRef.current) clearTimeout(debounceRef.current);
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [
+        cfg.symbol,
+        cfg.startDate,
+        cfg.endDate,
+        cfg.baseAmount,
+        cfg.feeBps,
+        cfg.frequency,
+        cfg.selectedStrategies.join(','),
+        cfg.maPeriod,
+        cfg.realizedWindow,
+        cfg.mvrvZWindow,
+        cfg.mvrvZMinCount,
+        cfg.strengthFearGreed,
+        cfg.strengthMvrv,
+        cfg.strengthMaDev,
+        cfg.wFearGreed,
+        cfg.wMvrv,
+        cfg.wMaDev,
+        cfg.autoRun,
+      ]);
+
+      async function run() {
+        setError(null);
+
+        const start = parseISODateToUTC(cfg.startDate);
+        const end = parseISODateToUTC(cfg.endDate);
+        if (end.getTime() < start.getTime()) {
+          setError('结束日期必须晚于起始日期');
+          return;
+        }
+
+        if (!cfg.selectedStrategies.length) {
+          setError('至少选择一个策略');
+          return;
+        }
+
+        setLoading(true);
+        try {
+          const pricePoints = await fetchPriceData({
+            symbol: cfg.symbol,
+            startDateISO: cfg.startDate,
+            endDateISO: cfg.endDate,
+          });
+
+          const daily = buildDailySeries(pricePoints, cfg.startDate, cfg.endDate);
+          if (!daily.some((d) => d.price != null)) {
+            throw new Error('价格数据为空或无法对齐到日频');
+          }
+
+          const days = Math.ceil((end.getTime() - start.getTime()) / 86400000) + 30;
+          const fgPoints = await fetchFearGreedHistory({ limitDays: clamp(days, 30, 2000) });
+
+          const dailyWithFG = alignFearGreedToDaily(daily, fgPoints);
+          const dailyWithSignals = computeSignals(dailyWithFG, cfg);
+
+          // Baseline buy count is based on schedule length for BASIC.
+          const baselineBuySet = buildBuySchedule(dailyWithSignals, cfg.frequency);
+          const baselineBuyCount = baselineBuySet.size;
+
+          const bt = runBacktest({ daily: dailyWithSignals, cfg, baselineBuyCount });
+
+          setDailyRows(dailyWithSignals);
+          setBacktest(bt);
+          setHasRun(true);
+        } catch (e) {
+          setError(e?.message || String(e));
+        } finally {
+          setLoading(false);
+        }
+      }
+
+      const enabledStrategies = useMemo(() => {
+        if (!cfg.selectedStrategies.length) return [];
+        // Keep ordering stable.
+        const order = [
+          STRATEGY_TYPES.BASIC,
+          STRATEGY_TYPES.FEAR_GREED,
+          STRATEGY_TYPES.MVRV,
+          STRATEGY_TYPES.MA_DEV,
+          STRATEGY_TYPES.AI,
+          STRATEGY_TYPES.LUMP,
+        ];
+        return order.filter((x) => cfg.selectedStrategies.includes(x));
+      }, [cfg.selectedStrategies]);
+
+      const kpis = useMemo(() => {
+        const ai = backtest?.byStrategy?.[STRATEGY_TYPES.AI]?.metrics;
+        const basic = backtest?.byStrategy?.[STRATEGY_TYPES.BASIC]?.metrics;
+        const primary = ai || basic;
+        const aiVsBasic =
+          ai && basic && basic.finalValue && basic.finalValue > 0
+            ? (ai.finalValue - basic.finalValue) / basic.finalValue
+            : null;
+        return { primary, aiVsBasic };
+      }, [backtest]);
+
+      const portfolioChartData = useMemo(() => {
+        if (!backtest?.byStrategy || !dailyRows?.length) return null;
+        const out = dailyRows.map((d, idx) => {
+          const row = { ts: d.ts };
+          for (const st of enabledStrategies) {
+            row[st] = backtest.byStrategy[st]?.series?.[idx]?.value ?? null;
+          }
+          return row;
+        });
+        return out;
+      }, [backtest, dailyRows, enabledStrategies]);
+
+      const signalChartData = useMemo(() => {
+        if (!backtest?.rows?.length) return null;
+        return backtest.rows.map((r) => ({
+          ts: r.ts,
+          fearGreed: r.fearGreed,
+          mvrvZ: r.mvrvZ,
+          maDeviationPct: r.maDeviation != null ? r.maDeviation * 100 : null,
+          combinedMul: r.combinedMul,
+        }));
+      }, [backtest]);
+
+      return (
+        <div className="min-h-screen grid-bg">
+          <header className="border-b border-white/10 bg-black/10 backdrop-blur px-6 py-4 rise">
+            <div className="max-w-[1500px] mx-auto flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded bg-gain/10 border border-gain/20 flex items-center justify-center">
+                  <div className="mono text-gain font-bold">DCA</div>
+                </div>
+                <div>
+                  <div className="mono text-sm font-semibold text-white tracking-wide">AI DCA 回测工具</div>
+                  <div className="mono text-[10px] text-ink-500 tracking-widest uppercase">
+                    Smart DCA Backtester (Client-only)
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Pill>{sanitizeSymbol(cfg.symbol)}</Pill>
+                <Pill>{FREQUENCY[cfg.frequency].label}定投</Pill>
+                <Pill>${cfg.baseAmount}/期</Pill>
+              </div>
+            </div>
+          </header>
+
+          <div className="max-w-[1500px] mx-auto px-6 py-5 flex gap-5">
+            <aside className="w-[340px] flex-shrink-0">
+              <ConfigPanel cfg={cfg} onCfg={setCfg} onRun={run} loading={loading} />
+            </aside>
+
+            <main className="flex-1 min-w-0 space-y-4">
+              {loading ? (
+                <LoadingPanel title="获取数据并计算" detail="Binance + Alternative.me（本地缓存减少请求）" />
+              ) : error ? (
+                <ErrorPanel error={error} onRetry={run} />
+              ) : !hasRun ? (
+                <div className="card p-10 flex flex-col items-center justify-center gap-3 rise">
+                  <div className="mono text-[12px] text-ink-500">配置参数后运行回测</div>
+                  <div className="mono text-[10px] text-ink-600 text-center max-w-xl leading-relaxed">
+                    支持基础定投、恐惧贪婪加权、MVRV 近似、均线偏离和加权综合策略，并与一次性买入对照。
+                  </div>
+                  <button className="btn mono text-[11px] px-4 py-2 rounded" onClick={run}>
+                    运行默认回测
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {kpis.primary ? (
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                      <Badge
+                        label="最终价值"
+                        value={fmtUSD(kpis.primary.finalValue)}
+                        hint={`投入 ${fmtUSD(kpis.primary.totalInvested)}`}
+                        tone={kpis.primary.totalReturn >= 0 ? 'gain' : 'loss'}
+                      />
+                      <Badge
+                        label="总回报率"
+                        value={fmtPct(kpis.primary.totalReturn)}
+                        hint={`年化 ${fmtPct(kpis.primary.annualizedReturn)}`}
+                        tone={kpis.primary.totalReturn >= 0 ? 'gain' : 'loss'}
+                      />
+                      <Badge
+                        label="最大回撤"
+                        value={kpis.primary.maxDrawdown != null ? fmtPct(-kpis.primary.maxDrawdown) : '—'}
+                        hint="基于日频组合价值"
+                        tone="loss"
+                      />
+                      <Badge
+                        label={kpis.aiVsBasic != null ? 'AI vs 基础' : 'Sharpe'}
+                        value={
+                          kpis.aiVsBasic != null
+                            ? fmtPct(kpis.aiVsBasic)
+                            : kpis.primary.sharpe != null
+                            ? fmtNum(kpis.primary.sharpe, 2)
+                            : '—'
+                        }
+                        hint={kpis.aiVsBasic != null ? '智能策略超额收益' : '近似（剔除入金）'}
+                        tone={
+                          kpis.aiVsBasic != null
+                            ? kpis.aiVsBasic >= 0
+                              ? 'gain'
+                              : 'loss'
+                            : kpis.primary.sharpe != null && kpis.primary.sharpe > 0
+                            ? 'gain'
+                            : 'neutral'
+                        }
+                      />
+                    </div>
+                  ) : null}
+
+                  <div className="card p-4 rise" style={{ animationDelay: '0.03s' }}>
+                    <div className="flex items-center justify-between mb-3">
+                      <div className="mono text-[10px] uppercase tracking-widest text-ink-500">价格走势（含买点）</div>
+                      <div className="flex items-center gap-2">
+                        <Pill>点大小约等于投入金额</Pill>
+                      </div>
+                    </div>
+                    <PriceChart dailyRows={dailyRows} byStrategy={backtest?.byStrategy} />
+                  </div>
+
+                  <div className="card p-4 rise" style={{ animationDelay: '0.05s' }}>
+                    <div className="flex items-center justify-between mb-3">
+                      <div className="mono text-[10px] uppercase tracking-widest text-ink-500">组合价值曲线</div>
+                      <div className="flex items-center gap-2">
+                        <Pill>日频估值</Pill>
+                        <Pill>拖拽底部时间条缩放</Pill>
+                      </div>
+                    </div>
+                    <PortfolioChart portfolioChartData={portfolioChartData} enabledStrategies={enabledStrategies} />
+                  </div>
+
+                  <div className="card p-4 rise" style={{ animationDelay: '0.07s' }}>
+                    <div className="flex items-center justify-between mb-3">
+                      <div className="mono text-[10px] uppercase tracking-widest text-ink-500">信号面板</div>
+                      <div className="flex items-center gap-2">
+                        <Pill>FG: 0-100</Pill>
+                        <Pill>MVRV Z: 近似</Pill>
+                        <Pill>MA 偏离: %</Pill>
+                      </div>
+                    </div>
+                    <SignalChart signalChartData={signalChartData} />
+                  </div>
+
+                  <ResultsTable
+                    enabledStrategies={enabledStrategies}
+                    byStrategy={backtest?.byStrategy}
+                    baselineTotal={backtest?.baselineTotal || 0}
+                  />
+
+                  <StrategyCards />
+                </>
+              )}
+
+              <footer className="text-center py-4">
+                <div className="mono text-[10px] text-ink-600 leading-relaxed">
+                  回测结果仅供参考，不构成投资建议。历史表现不代表未来收益。价格来源 Binance；恐惧贪婪指数来源 Alternative.me。
+                </div>
+              </footer>
+            </main>
+          </div>
+        </div>
+      );
+    }
+
+    function loadConfig() {
+      try {
+        const raw = localStorage.getItem('ai_dca_cfg_v2');
+        if (!raw) return DEFAULT_CONFIG;
+        const obj = JSON.parse(raw);
+        if (!obj || typeof obj !== 'object') return DEFAULT_CONFIG;
+
+        // Shallow merge with defaults to keep compatibility.
+        return { ...DEFAULT_CONFIG, ...obj };
+      } catch {
+        return DEFAULT_CONFIG;
+      }
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    window.__app_booted = true;
+  </script>
+
+  <script>
+    (async function boot() {
+      function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+      function loadScript(src) {
+        return new Promise(function (resolve, reject) {
+          var s = document.createElement('script');
+          s.src = src;
+          // Try to preserve execution order for UMD deps (React before ReactDOM).
+          s.async = false;
+          s.crossOrigin = 'anonymous';
+          s.referrerPolicy = 'no-referrer';
+          var timer = setTimeout(function () {
+            try { s.remove(); } catch {}
+            reject(new Error('脚本加载超时: ' + src));
+          }, 20000);
+          s.onload = function () { clearTimeout(timer); resolve(true); };
+          s.onerror = function () { clearTimeout(timer); reject(new Error('脚本加载失败: ' + src)); };
+          document.head.appendChild(s);
+        });
+      }
+
+      async function loadLib(name, globalName, urls) {
+        try { if (globalName && window[globalName]) return; } catch {}
+        var list = Array.isArray(urls) ? urls : [];
+        var last = null;
+        for (var i = 0; i < list.length; i++) {
+          try {
+            await loadScript(list[i]);
+            try { if (!globalName || window[globalName]) return; } catch {}
+          } catch (e) {
+            last = e;
+          }
+        }
+        throw last || new Error('无法加载依赖: ' + name);
+      }
+
+      try {
+        await loadLib('React', 'React', [
+          'https://cdn.staticfile.org/react/18.3.1/umd/react.production.min.js',
+          'https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js',
+          'https://unpkg.com/react@18/umd/react.production.min.js',
+        ]);
+        await loadLib('ReactDOM', 'ReactDOM', [
+          'https://cdn.staticfile.org/react-dom/18.3.1/umd/react-dom.production.min.js',
+          'https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js',
+          'https://unpkg.com/react-dom@18/umd/react-dom.production.min.js',
+        ]);
+        await loadLib('Babel', 'Babel', [
+          'https://cdn.staticfile.org/babel-standalone/7.24.7/babel.min.js',
+          'https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.7/babel.min.js',
+          'https://unpkg.com/@babel/standalone/babel.min.js',
+        ]);
+        await loadLib('PropTypes', 'PropTypes', [
+          'https://cdn.staticfile.org/prop-types/15.8.1/prop-types.min.js',
+          'https://cdnjs.cloudflare.com/ajax/libs/prop-types/15.8.1/prop-types.min.js',
+          'https://unpkg.com/prop-types@15/prop-types.min.js',
+        ]);
+        await loadLib('Recharts', 'Recharts', [
+          'https://fastly.jsdelivr.net/npm/recharts@2.12.7/umd/Recharts.min.js',
+          'https://cdn.jsdelivr.net/npm/recharts@2.12.7/umd/Recharts.min.js',
+          'https://unpkg.com/recharts/umd/Recharts.min.js',
+        ]);
+
+        var el = document.getElementById('app-jsx');
+        if (!el) throw new Error('找不到 app-jsx');
+        var src = el.textContent || '';
+        var out = window.Babel.transform(src, { presets: ['react'] }).code;
+        // Indirect eval: avoid local scope capture.
+        (0, eval)(out);
+      } catch (err) {
+        console.error(err);
+        var root = document.getElementById('root');
+        if (root) {
+          root.innerHTML =
+            '<div style=\"max-width: 960px; margin: 48px auto; padding: 24px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; color: #e5e7eb;\">' +
+            '<div style=\"border: 1px solid rgba(255,255,255,0.10); background: rgba(0,0,0,0.25); border-radius: 12px; padding: 18px;\">' +
+            '<div style=\"font-size: 14px; font-weight: 700; margin-bottom: 10px;\">启动失败</div>' +
+            '<div style=\"font-size: 12px; line-height: 1.6; color: rgba(229,231,235,0.75);\">' +
+            '错误：' + String(err && err.message ? err.message : err) + '<br/>' +
+            '请打开 DevTools Console，复制第一条报错给我（常见是脚本 CDN 被拦截）。' +
+            '</div></div></div>';
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

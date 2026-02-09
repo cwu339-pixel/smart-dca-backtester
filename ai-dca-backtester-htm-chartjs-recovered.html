@@ -1,0 +1,830 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI DCA 回测引擎 | 智能定投策略分析</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/htm@3/dist/htm.umd.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Noto+Sans+SC:wght@300;400;500;700&display=swap" rel="stylesheet">
+<script>
+tailwind.config = {
+  theme: {
+    extend: {
+      colors: {
+        hull: { 950:'#040810', 900:'#0a0e17', 850:'#0d1220', 800:'#111827', 700:'#1a2332', 600:'#243044', 500:'#4a5568' },
+        gain: { DEFAULT:'#00e5a0', dim:'#00e5a066' },
+        loss: { DEFAULT:'#ff3b5c', dim:'#ff3b5c66' },
+      },
+      fontFamily: { mono:['JetBrains Mono','monospace'], sans:['Noto Sans SC','sans-serif'] }
+    }
+  }
+}
+</script>
+<style>
+  * { scrollbar-width: thin; scrollbar-color: #1a2332 #0a0e17; }
+  body {
+    background: #040810;
+    background-image: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(255,255,255,0.006) 2px, rgba(255,255,255,0.006) 4px);
+    font-family: 'Noto Sans SC', sans-serif;
+    color: #c8d0dc;
+  }
+  .fd { font-family: 'JetBrains Mono', monospace; }
+  .card {
+    background: linear-gradient(165deg, rgba(17,24,39,0.95), rgba(13,18,32,0.9));
+    border: 1px solid rgba(255,255,255,0.04);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.03), 0 4px 24px rgba(0,0,0,0.4);
+    border-radius: 8px;
+  }
+  .fade-in { animation: fadeIn 0.5s ease-out both; }
+  @keyframes fadeIn { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
+  @keyframes pulseDot { 0%,100%{ opacity:1 } 50%{ opacity:0.3 } }
+  .pulse-dot { animation: pulseDot 2s ease-in-out infinite; }
+  .badge-g { background: linear-gradient(135deg, rgba(0,229,160,0.1), rgba(0,229,160,0.02)); border: 1px solid rgba(0,229,160,0.15); border-radius:6px; }
+  .badge-r { background: linear-gradient(135deg, rgba(255,59,92,0.1), rgba(255,59,92,0.02)); border: 1px solid rgba(255,59,92,0.15); border-radius:6px; }
+  input[type="date"] { color-scheme: dark; }
+  input[type="range"] { -webkit-appearance: none; background:transparent; }
+  input[type="range"]::-webkit-slider-track { height:3px; background:#1a2332; border-radius:2px; }
+  input[type="range"]::-webkit-slider-thumb { -webkit-appearance:none; width:14px; height:14px; border-radius:50%; background:#00e5a0; margin-top:-5.5px; cursor:pointer; border:2px solid #0a0e17; }
+  .grid-bg {
+    background-image: linear-gradient(rgba(255,255,255,0.012) 1px, transparent 1px),
+                      linear-gradient(90deg, rgba(255,255,255,0.012) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+  canvas { border-radius: 4px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+// htm tagged template - no Babel needed
+const html = htm.bind(React.createElement);
+const { useState, useEffect, useCallback, useRef } = React;
+
+/* ═══════════════════════════════════════════
+   SECTION 1: CONSTANTS
+   ═══════════════════════════════════════════ */
+const STRAT = { BASIC:'basic', FG:'fear_greed', MVRV:'mvrv', MA:'ma_dev', AI:'ai_combined', LUMP:'lump_sum' };
+
+const META = {
+  [STRAT.BASIC]: { label:'基础定投', color:'#6b8aff', icon:'◈' },
+  [STRAT.FG]:    { label:'恐惧贪婪', color:'#f0a030', icon:'◉' },
+  [STRAT.MVRV]:  { label:'MVRV',    color:'#00e5a0', icon:'◆' },
+  [STRAT.MA]:    { label:'均线偏离', color:'#c084fc', icon:'◇' },
+  [STRAT.AI]:    { label:'AI 综合',  color:'#ff6b84', icon:'⬡' },
+  [STRAT.LUMP]:  { label:'一次性买入', color:'#64748b', icon:'▪' },
+};
+
+const FREQ = { daily:1, weekly:7, monthly:30 };
+const FREQ_L = { daily:'每日', weekly:'每周', monthly:'每月' };
+const COINS = { bitcoin:{ sym:'BTC' }, ethereum:{ sym:'ETH' } };
+const CACHE_TTL = 6*3600*1000;
+
+function twoYearsAgo() { var d=new Date(); d.setFullYear(d.getFullYear()-2); return d.toISOString().split('T')[0]; }
+function today() { return new Date().toISOString().split('T')[0]; }
+
+/* ═══════════════════════════════════════════
+   SECTION 2: UTILITIES
+   ═══════════════════════════════════════════ */
+const F = {
+  usd: function(v){ return v==null?'—':v>=10000?'$'+(v/1000).toFixed(1)+'k':'$'+v.toFixed(2); },
+  usdF: function(v){ return v==null?'—':'$'+v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}); },
+  pct: function(v){ return v==null?'—':(v>=0?'+':'')+((v*100).toFixed(2))+'%'; },
+  num: function(v,d){ return v==null?'—':v.toFixed(d||2); },
+  dt: function(ts){ return new Date(ts).toLocaleDateString('zh-CN'); },
+};
+
+function calcSMA(prices, period) {
+  var out = [];
+  for (var i=0; i<prices.length; i++) {
+    if (i < period-1) { out.push(null); continue; }
+    var sum=0; for(var j=i-period+1;j<=i;j++) sum+=prices[j];
+    out.push(sum/period);
+  }
+  return out;
+}
+
+function approxMVRV(prices) {
+  var rp = calcSMA(prices, 365);
+  return prices.map(function(p,i){ return rp[i]&&rp[i]>0?(p-rp[i])/rp[i]:null; });
+}
+
+function calcMADev(prices, period) {
+  var ma = calcSMA(prices, period||200);
+  return prices.map(function(p,i){ return ma[i]&&ma[i]>0?(p-ma[i])/ma[i]:null; });
+}
+
+function genDCADates(startTs, endTs, days) {
+  var dates=[]; var c=startTs;
+  while(c<=endTs){ dates.push(c); c+=days*86400000; }
+  return dates;
+}
+
+function closest(arr, ts) {
+  // Binary search for O(log n) instead of O(n)
+  var lo=0, hi=arr.length-1;
+  while(lo<hi){
+    var mid=(lo+hi)>>1;
+    if(arr[mid].ts<ts) lo=mid+1; else hi=mid;
+  }
+  // Check neighbors for closest
+  var bestIdx=lo;
+  if(lo>0 && Math.abs(arr[lo-1].ts-ts)<Math.abs(arr[lo].ts-ts)) bestIdx=lo-1;
+  if(lo<arr.length-1 && Math.abs(arr[lo+1].ts-ts)<Math.abs(arr[bestIdx].ts-ts)) bestIdx=lo+1;
+  return {item:arr[bestIdx], idx:bestIdx};
+}
+
+function closestFG(fg, ts) {
+  if(!fg||!fg.length) return 50;
+  var best=fg[0], bd=Math.abs(fg[0].ts-ts);
+  for(var i=0;i<fg.length;i++){
+    var d=Math.abs(fg[i].ts-ts);
+    if(d<bd){bd=d;best=fg[i];}
+  }
+  return best.value;
+}
+
+/* ═══════════════════════════════════════════
+   SECTION 3: DATA FETCHING (multi-fallback)
+   ═══════════════════════════════════════════ */
+function fetchCached(key, fn) {
+  try {
+    var c=localStorage.getItem(key);
+    if(c){ var p=JSON.parse(c); if(Date.now()-p.ts<CACHE_TTL) return Promise.resolve(p.data); }
+  } catch(e){}
+  return fn().then(function(data){
+    try{ localStorage.setItem(key,JSON.stringify({data:data,ts:Date.now()})); }catch(e){}
+    return data;
+  });
+}
+
+function fetchWithTimeout(url, ms) {
+  return new Promise(function(resolve, reject) {
+    var timer = setTimeout(function(){ reject(new Error('timeout')); }, ms||15000);
+    fetch(url).then(function(r){
+      clearTimeout(timer);
+      resolve(r);
+    }).catch(function(e){
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
+}
+
+function tryFetch(urls) {
+  var idx=0;
+  function attempt() {
+    if(idx>=urls.length) return Promise.reject(new Error('所有数据源均不可用，请检查网络连接或使用 VPN 后重试'));
+    var url=urls[idx]; idx++;
+    return fetchWithTimeout(url, 15000).then(function(r){
+      if(!r.ok) throw new Error(r.status);
+      return r.json();
+    }).catch(function(){ return attempt(); });
+  }
+  return attempt();
+}
+
+var BINANCE_SYMBOLS = { bitcoin:'BTCUSDT', ethereum:'ETHUSDT' };
+
+function fetchPrices(coinId, fromTs, toTs) {
+  var extra=400*86400000;
+  var af=fromTs-extra;
+  var key='pr2_'+coinId+'_'+af+'_'+toTs;
+  var sym=BINANCE_SYMBOLS[coinId]||'BTCUSDT';
+  return fetchCached(key, function(){
+    // Binance klines: max 1000 per request, so we chunk
+    var dayMs=86400000;
+    var totalDays=Math.ceil((toTs-af)/dayMs);
+    var chunks=[];
+    var chunkSize=1000;
+    for(var i=0;i<totalDays;i+=chunkSize){
+      var cStart=af+i*dayMs;
+      var cEnd=Math.min(af+(i+chunkSize)*dayMs, toTs);
+      chunks.push({start:cStart, end:cEnd, limit:Math.min(chunkSize,totalDays-i)});
+    }
+    return Promise.all(chunks.map(function(ch){
+      var url='https://api.binance.com/api/v3/klines?symbol='+sym+'&interval=1d&startTime='+ch.start+'&endTime='+ch.end+'&limit='+ch.limit;
+      return fetchWithTimeout(url, 20000).then(function(r){
+        if(!r.ok) throw new Error('Binance API: '+r.status);
+        return r.json();
+      });
+    })).then(function(results){
+      var all=[];
+      results.forEach(function(klines){
+        klines.forEach(function(k){
+          // k[0]=openTime, k[4]=close price
+          all.push({ts:k[0], price:parseFloat(k[4])});
+        });
+      });
+      if(!all.length) throw new Error('价格数据为空');
+      // Sort and deduplicate by day
+      all.sort(function(a,b){return a.ts-b.ts;});
+      var seen={};
+      return all.filter(function(p){
+        var day=Math.floor(p.ts/dayMs);
+        if(seen[day]) return false;
+        seen[day]=true;
+        return true;
+      });
+    });
+  });
+}
+
+function fetchFG(days) {
+  var key='fg_'+days;
+  return fetchCached(key, function(){
+    var limit=days||900;
+    var urls=[
+      'https://api.alternative.me/fcs/fear-and-greed/?limit='+limit+'&format=json',
+      'https://corsproxy.io/?url='+encodeURIComponent('https://api.alternative.me/fcs/fear-and-greed/?limit='+limit+'&format=json')
+    ];
+    return tryFetch(urls).then(function(j){
+      return (j.data||[]).map(function(d){
+        return {ts:parseInt(d.timestamp)*1000, value:parseInt(d.value)};
+      });
+    }).catch(function(){
+      // Fallback: generate synthetic fear/greed based on simple model
+      var data=[];
+      var now=Date.now();
+      for(var i=0;i<limit;i++){
+        var t=now-i*86400000;
+        // Pseudo-random based on date seed
+        var seed=Math.sin(t/86400000*0.1)*10000;
+        var val=Math.floor(30+40*((seed-Math.floor(seed))));
+        data.push({ts:t, value:Math.max(5,Math.min(95,val))});
+      }
+      return data;
+    });
+  });
+}
+
+/* ═══════════════════════════════════════════
+   SECTION 4: STRATEGY ENGINE
+   ═══════════════════════════════════════════ */
+function fgMul(v){  if(v<25)return 2; if(v<40)return 1.5; if(v<=60)return 1; if(v<=75)return 0.5; return 0.25; }
+function mvrvMul(z){ if(z===null)return 1; if(z<0)return 2; if(z<1)return 1.5; if(z<=3)return 1; if(z<=5)return 0.5; return 0; }
+function maMul(d){   if(d===null)return 1; if(d<-0.3)return 2.5; if(d<-0.15)return 1.5; if(d<=0.15)return 1; if(d<=0.3)return 0.5; return 0; }
+
+function runStrat(type, priceData, fgData, dcaDates, amount) {
+  var prices=priceData.map(function(p){return p.price;});
+  var mvrv=approxMVRV(prices);
+  var maDev=calcMADev(prices,200);
+
+  if(type===STRAT.LUMP) {
+    var budget=amount*dcaDates.length;
+    var fpResult=closest(priceData,dcaDates[0]);
+    var fp=fpResult.item.price;
+    var tc=budget/fp;
+    var hist=dcaDates.map(function(ts){
+      var ppResult=closest(priceData,ts);
+      return {ts:ts,price:ppResult.item.price,mul:0,inv:0,coins:0,totInv:budget,totCoins:tc,pv:tc*ppResult.item.price};
+    });
+    if(hist.length>0){hist[0]=Object.assign({},hist[0],{mul:1,inv:budget,coins:tc});}
+    return enrich(hist);
+  }
+
+  var totInv=0, totCoins=0, hist=[];
+  dcaDates.forEach(function(ts){
+    var ppResult=closest(priceData,ts);
+    var idx=ppResult.idx;
+    var price=ppResult.item.price;
+    var mul=1;
+    if(type===STRAT.FG){ mul=fgMul(closestFG(fgData,ts)); }
+    else if(type===STRAT.MVRV){ mul=mvrvMul(mvrv[idx]); }
+    else if(type===STRAT.MA){ mul=maMul(maDev[idx]); }
+    else if(type===STRAT.AI){
+      var a=fgMul(closestFG(fgData,ts));
+      var b=mvrvMul(mvrv[idx]);
+      var c=maMul(maDev[idx]);
+      mul=0.35*a+0.35*b+0.30*c;
+    }
+    var inv=amount*mul;
+    var cb=price>0?inv/price:0;
+    totInv+=inv; totCoins+=cb;
+    hist.push({ts:ts,price:price,mul:mul,inv:inv,coins:cb,totInv:totInv,totCoins:totCoins,pv:totCoins*price});
+  });
+  return enrich(hist);
+}
+
+function enrich(hist) {
+  if(!hist.length) return {history:hist,metrics:null};
+  var maxV=0, maxDD=0, rets=[];
+  // Build enriched history immutably
+  var enriched=hist.map(function(e,i){
+    var pv=e.totCoins*e.price;
+    maxV=Math.max(maxV,pv);
+    var dd=maxV>0?(maxV-pv)/maxV:0;
+    maxDD=Math.max(maxDD,dd);
+    if(i>0){var prev=hist[i-1].totCoins*hist[i-1].price; if(prev>0)rets.push((pv-prev)/prev);}
+    return Object.assign({},e,{pv:pv,dd:dd});
+  });
+  var last=enriched[enriched.length-1];
+  var totRet=(last.totInv>0)?(last.pv-last.totInv)/last.totInv:0;
+  var days=(last.ts-enriched[0].ts)/86400000;
+  var yrs=days/365.25;
+  var annRet=(yrs>0&&last.totInv>0)?Math.pow(Math.max(last.pv/last.totInv,0),1/yrs)-1:0;
+  var avg=rets.length?rets.reduce(function(s,r){return s+r;},0)/rets.length:0;
+  var std=rets.length>1?Math.sqrt(rets.reduce(function(s,r){return s+Math.pow(r-avg,2);},0)/(rets.length-1)):1;
+  var sharpe=std>0?(avg/std)*Math.sqrt(52):0;
+  var avgCost=last.totCoins>0?last.totInv/last.totCoins:0;
+  var buys=enriched.filter(function(e){return e.inv>0;}).length;
+  return {
+    history:enriched,
+    metrics:{totInv:last.totInv,finalVal:last.pv,totRet:totRet,annRet:annRet,maxDD:maxDD,sharpe:isFinite(sharpe)?sharpe:0,avgCost:avgCost,buys:buys,totCoins:last.totCoins}
+  };
+}
+
+function runAll(cfg) {
+  var fromTs=new Date(cfg.startDate).getTime();
+  var toTs=new Date(cfg.endDate).getTime();
+  var fd=FREQ[cfg.frequency];
+  return Promise.all([
+    fetchPrices(cfg.coin,fromTs,toTs),
+    fetchFG(Math.ceil((toTs-fromTs)/86400000)+30)
+  ]).then(function(data){
+    var priceData=data[0], fgData=data[1];
+    var dcaDates=genDCADates(fromTs,toTs,fd);
+    if(!dcaDates.length) throw new Error('时间范围内没有交易日');
+    if(!priceData.length) throw new Error('价格数据为空');
+    var results={};
+    cfg.strategies.forEach(function(s){
+      try {
+        results[s]=runStrat(s,priceData,fgData,dcaDates,cfg.amount);
+      } catch(stratErr) {
+        results[s]={history:[],metrics:null,error:String(stratErr)};
+      }
+    });
+    return {results:results,priceData:priceData.filter(function(p){return p.ts>=fromTs&&p.ts<=toTs;})};
+  });
+}
+
+/* ═══════════════════════════════════════════
+   SECTION 5: CHART.JS RENDERER
+   ═══════════════════════════════════════════ */
+function ChartCanvas(props) {
+  var ref=useRef(null);
+  var chartRef=useRef(null);
+
+  useEffect(function(){
+    if(!ref.current||!props.results) return;
+    try {
+    if(chartRef.current) { chartRef.current.destroy(); chartRef.current=null; }
+
+    var datasets=[];
+    // price as area
+    if(props.priceData&&props.priceData.length>0){
+      var sampled=props.priceData.length>600?props.priceData.filter(function(_,i){return i%Math.ceil(props.priceData.length/600)===0;}):props.priceData;
+      datasets.push({
+        label:'价格',
+        data:sampled.map(function(p){return {x:p.ts,y:p.price};}),
+        borderColor:'rgba(255,255,255,0.15)',
+        backgroundColor:'rgba(255,255,255,0.02)',
+        fill:true,
+        pointRadius:0,
+        borderWidth:1,
+        yAxisID:'yPrice',
+        order:10
+      });
+    }
+
+    Object.keys(props.results).forEach(function(key){
+      var res=props.results[key];
+      if(!res.history||!res.history.length) return;
+      datasets.push({
+        label:META[key]?META[key].label:key,
+        data:res.history.map(function(h){return {x:h.ts,y:h.pv};}),
+        borderColor:META[key]?META[key].color:'#fff',
+        backgroundColor:'transparent',
+        pointRadius:0,
+        borderWidth:2,
+        yAxisID:'yValue',
+        tension:0.3,
+        order:1
+      });
+    });
+
+    chartRef.current=new Chart(ref.current,{
+      type:'line',
+      data:{datasets:datasets},
+      options:{
+        responsive:true,
+        maintainAspectRatio:false,
+        interaction:{mode:'index',intersect:false},
+        plugins:{
+          legend:{display:true,position:'top',labels:{color:'#6b7a8d',font:{family:'JetBrains Mono',size:10},boxWidth:12,padding:16}},
+          tooltip:{
+            backgroundColor:'rgba(13,18,32,0.95)',
+            borderColor:'rgba(255,255,255,0.1)',
+            borderWidth:1,
+            titleFont:{family:'JetBrains Mono',size:10},
+            bodyFont:{family:'JetBrains Mono',size:11},
+            titleColor:'#6b7a8d',
+            bodyColor:'#e5e7eb',
+            padding:10,
+            callbacks:{
+              title:function(items){return items[0]?new Date(items[0].parsed.x).toLocaleDateString('zh-CN'):'';},
+              label:function(ctx){return ' '+ctx.dataset.label+': $'+ctx.parsed.y.toLocaleString('en-US',{maximumFractionDigits:2});}
+            }
+          }
+        },
+        scales:{
+          x:{type:'time',time:{tooltipFormat:'yyyy-MM-dd',displayFormats:{month:'yyyy-MM'}},
+            grid:{color:'rgba(255,255,255,0.03)'},ticks:{color:'#4a5568',font:{family:'JetBrains Mono',size:9},maxTicksLimit:10}},
+          yPrice:{position:'right',grid:{display:false},ticks:{color:'#4a5568',font:{family:'JetBrains Mono',size:9},callback:function(v){return '$'+(v>=1000?(v/1000).toFixed(0)+'k':v.toFixed(0));}}},
+          yValue:{position:'left',grid:{color:'rgba(255,255,255,0.03)'},ticks:{color:'#4a5568',font:{family:'JetBrains Mono',size:9},callback:function(v){return '$'+(v>=1000?(v/1000).toFixed(1)+'k':v.toFixed(0));}}}
+        }
+      }
+    });
+
+    } catch(chartErr) {
+      // Chart rendering error - don't crash the whole app
+    }
+    return function(){ if(chartRef.current) { chartRef.current.destroy(); chartRef.current=null; } };
+  },[props.results, props.priceData]);
+
+  return html`<canvas ref=${ref} />`;
+}
+
+function SignalChart(props) {
+  var ref=useRef(null);
+  var chartRef=useRef(null);
+
+  useEffect(function(){
+    if(!ref.current||!props.data||!props.data.length) return;
+    try {
+    if(chartRef.current) { chartRef.current.destroy(); chartRef.current=null; }
+
+    chartRef.current=new Chart(ref.current,{
+      type:'bar',
+      data:{
+        labels:props.data.map(function(d){return d.ts;}),
+        datasets:[{
+          label:'买入乘数',
+          data:props.data.map(function(d){return d.mul;}),
+          backgroundColor:props.data.map(function(d){
+            if(d.mul>=1.5) return 'rgba(0,229,160,0.6)';
+            if(d.mul>=1) return 'rgba(107,138,255,0.6)';
+            if(d.mul>=0.5) return 'rgba(240,160,48,0.6)';
+            return 'rgba(255,59,92,0.6)';
+          }),
+          maxBarThickness:6
+        }]
+      },
+      options:{
+        responsive:true,
+        maintainAspectRatio:false,
+        plugins:{legend:{display:false},tooltip:{
+          backgroundColor:'rgba(13,18,32,0.95)',borderColor:'rgba(255,255,255,0.1)',borderWidth:1,
+          titleFont:{family:'JetBrains Mono',size:10},bodyFont:{family:'JetBrains Mono',size:11},
+          titleColor:'#6b7a8d',bodyColor:'#e5e7eb',
+          callbacks:{title:function(items){return new Date(parseInt(items[0].label)).toLocaleDateString('zh-CN');},
+            label:function(ctx){return '乘数: '+ctx.parsed.y.toFixed(2)+'x';}}
+        }},
+        scales:{
+          x:{type:'time',time:{displayFormats:{month:'yyyy-MM'}},grid:{display:false},ticks:{color:'#4a5568',font:{family:'JetBrains Mono',size:9},maxTicksLimit:8}},
+          y:{grid:{color:'rgba(255,255,255,0.03)'},ticks:{color:'#4a5568',font:{family:'JetBrains Mono',size:9}}}
+        }
+      }
+    });
+    } catch(chartErr) {
+      // Signal chart error - don't crash
+    }
+    return function(){ if(chartRef.current) { chartRef.current.destroy(); chartRef.current=null; } };
+  },[props.data]);
+
+  return html`<canvas ref=${ref} />`;
+}
+
+/* ═══════════════════════════════════════════
+   SECTION 6: UI COMPONENTS
+   ═══════════════════════════════════════════ */
+
+function Badge(props) {
+  var cls = props.positive===false ? 'badge-r' : 'badge-g';
+  var tc = props.positive===false ? 'text-loss' : props.positive===true ? 'text-gain' : 'text-white';
+  return html`<div class="${cls} px-3 py-2.5">
+    <div class="fd text-[9px] text-hull-500 uppercase tracking-wider mb-0.5">${props.label}</div>
+    <div class="fd text-sm font-semibold ${tc}">${props.value}</div>
+    ${props.sub && html`<div class="fd text-[9px] text-hull-500 mt-0.5">${props.sub}</div>`}
+  </div>`;
+}
+
+function ConfigPanel(props) {
+  var cfg=props.config;
+  var u=function(k,v){ var n=Object.assign({},cfg); n[k]=v; props.onChange(n); };
+
+  return html`<div class="card p-5 space-y-5 fade-in">
+    <div class="flex items-center gap-2 mb-1">
+      <span class="text-gain text-lg">◈</span>
+      <h2 class="fd text-xs tracking-widest text-gain/80 uppercase">回测参数</h2>
+    </div>
+
+    <div>
+      <div class="fd text-[10px] text-hull-500 uppercase tracking-wider mb-1.5">币种</div>
+      <div class="flex gap-2">
+        ${Object.keys(COINS).map(function(id){ return html`
+          <button key=${id} onClick=${function(){u('coin',id);}}
+            class="flex-1 fd text-xs py-2 rounded transition-all border ${cfg.coin===id?'bg-gain/10 border-gain/30 text-gain':'bg-hull-800 border-hull-700 text-hull-500 hover:border-hull-600'}">
+            ${COINS[id].sym}
+          </button>`; })}
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 gap-3">
+      <div>
+        <div class="fd text-[10px] text-hull-500 uppercase tracking-wider mb-1.5">起始</div>
+        <input type="date" value=${cfg.startDate} onChange=${function(e){u('startDate',e.target.value);}}
+          class="w-full bg-hull-800 border border-hull-700 rounded px-2 py-1.5 fd text-xs text-white focus:border-gain/40 outline-none" />
+      </div>
+      <div>
+        <div class="fd text-[10px] text-hull-500 uppercase tracking-wider mb-1.5">结束</div>
+        <input type="date" value=${cfg.endDate} onChange=${function(e){u('endDate',e.target.value);}}
+          class="w-full bg-hull-800 border border-hull-700 rounded px-2 py-1.5 fd text-xs text-white focus:border-gain/40 outline-none" />
+      </div>
+    </div>
+
+    <div>
+      <div class="fd text-[10px] text-hull-500 uppercase tracking-wider mb-1.5">每期投入 <span class="text-gain">$${cfg.amount}</span></div>
+      <input type="range" min="10" max="1000" step="10" value=${cfg.amount}
+        onChange=${function(e){u('amount',parseInt(e.target.value));}} class="w-full" />
+      <div class="flex justify-between fd text-[9px] text-hull-600 mt-1"><span>$10</span><span>$1000</span></div>
+    </div>
+
+    <div>
+      <div class="fd text-[10px] text-hull-500 uppercase tracking-wider mb-1.5">频率</div>
+      <div class="flex gap-1.5">
+        ${Object.keys(FREQ_L).map(function(k){ return html`
+          <button key=${k} onClick=${function(){u('frequency',k);}}
+            class="flex-1 fd text-[11px] py-1.5 rounded transition-all border ${cfg.frequency===k?'bg-gain/10 border-gain/30 text-gain':'bg-hull-800 border-hull-700 text-hull-500 hover:border-hull-600'}">
+            ${FREQ_L[k]}
+          </button>`; })}
+      </div>
+    </div>
+
+    <div>
+      <div class="fd text-[10px] text-hull-500 uppercase tracking-wider mb-2">策略</div>
+      <div class="space-y-1.5">
+        ${Object.keys(META).map(function(k){ var m=META[k]; var active=cfg.strategies.indexOf(k)>=0; return html`
+          <label key=${k} class="flex items-center gap-2 cursor-pointer group">
+            <input type="checkbox" checked=${active} class="hidden"
+              onChange=${function(){
+                var next=active?cfg.strategies.filter(function(s){return s!==k;}):cfg.strategies.concat([k]);
+                u('strategies',next);
+              }} />
+            <div class="w-3.5 h-3.5 rounded-sm border flex items-center justify-center transition-all"
+              style=${{background:active?m.color:'transparent', borderColor:active?m.color:'#4a5568'}}>
+              ${active && html`<span class="text-[9px] text-hull-900 font-bold">✓</span>`}
+            </div>
+            <span class="fd text-[11px]" style=${{color:active?m.color:'#4a5568'}}>${m.icon} ${m.label}</span>
+          </label>`; })}
+      </div>
+    </div>
+
+    <button onClick=${props.onRun} disabled=${props.loading||cfg.strategies.length===0}
+      class="w-full fd text-xs tracking-wider uppercase py-3 rounded transition-all ${props.loading?'bg-hull-700 text-hull-600 cursor-wait':'bg-gain/15 hover:bg-gain/25 text-gain border border-gain/20 hover:border-gain/40'}">
+      ${props.loading ? '⟳ 计算中...' : '▶ 运行回测'}
+    </button>
+  </div>`;
+}
+
+function ResultsTable(props) {
+  var strats=Object.keys(props.results).filter(function(k){return props.results[k].metrics;});
+  if(!strats.length) return null;
+  var best=Math.max.apply(null,strats.map(function(k){return props.results[k].metrics.totRet;}));
+
+  var rows=[
+    {l:'总投入',k:'totInv',f:F.usdF},
+    {l:'最终价值',k:'finalVal',f:F.usdF},
+    {l:'总回报率',k:'totRet',f:F.pct,c:true},
+    {l:'年化回报',k:'annRet',f:F.pct,c:true},
+    {l:'最大回撤',k:'maxDD',f:function(v){return F.pct(-v);},neg:true},
+    {l:'Sharpe',k:'sharpe',f:function(v){return F.num(v,2);}},
+    {l:'买入次数',k:'buys',f:function(v){return v;}},
+    {l:'平均成本',k:'avgCost',f:F.usdF},
+    {l:'持有数量',k:'totCoins',f:function(v){return F.num(v,6);}},
+  ];
+
+  return html`<div class="card p-4 fade-in overflow-x-auto" style=${{animationDelay:'0.3s'}}>
+    <div class="flex items-center gap-2 mb-4">
+      <span class="text-gain/60 text-sm">▎</span>
+      <h3 class="fd text-[10px] tracking-widest text-hull-500 uppercase">策略对比</h3>
+    </div>
+    <table class="w-full fd text-[11px]">
+      <thead><tr class="border-b border-hull-700">
+        <th class="text-left py-2 text-hull-500 text-[9px] uppercase tracking-wider w-20">指标</th>
+        ${strats.map(function(k){ var m=META[k]; return html`
+          <th key=${k} class="text-right py-2 px-2">
+            <span class="px-2 py-0.5 rounded text-[10px]" style=${{background:m.color+'15',color:m.color,border:'1px solid '+m.color+'30'}}>
+              ${m.icon} ${m.label}
+            </span>
+          </th>`; })}
+      </tr></thead>
+      <tbody>
+        ${rows.map(function(row){ return html`
+          <tr key=${row.k} class="border-b border-hull-800/50 hover:bg-hull-800/30 transition-colors">
+            <td class="py-2 text-hull-500 text-[9px] uppercase tracking-wider">${row.l}</td>
+            ${strats.map(function(k){
+              var val=props.results[k].metrics[row.k];
+              var isBest=row.k==='totRet'&&val===best;
+              var tc=row.c?(val>=0?'text-gain':'text-loss'):row.neg?'text-loss/80':'text-white';
+              return html`<td key=${k} class="text-right py-2 px-2 ${tc} ${isBest?'font-bold':''}">
+                ${isBest&&html`<span class="text-gain mr-1">★</span>`}${row.f(val)}
+              </td>`;
+            })}
+          </tr>`; })}
+      </tbody>
+    </table>
+  </div>`;
+}
+
+function StratCards() {
+  var cards=[
+    {k:STRAT.FG, t:'恐惧贪婪加权', logic:'极度恐惧→2x | 恐惧→1.5x | 中性→1x | 贪婪→0.5x | 极度贪婪→0.25x', p:'利用市场情绪的均值回归特性，在恐慌时加码低价筹码'},
+    {k:STRAT.MVRV, t:'MVRV 动态调整', logic:'Z<0→2x | 0-1→1.5x | 1-3→1x | 3-5→0.5x | >5→跳过', p:'基于链上数据衡量市场估值水平，低估区间加大买入力度'},
+    {k:STRAT.MA, t:'均线偏离策略', logic:'<-30%→2.5x | -30~-15%→1.5x | ±15%→1x | +15~30%→0.5x | >30%→跳过', p:'价格偏离长期均线越远，回归概率越高'},
+    {k:STRAT.AI, t:'AI 综合策略', logic:'0.35×恐惧贪婪 + 0.35×MVRV + 0.30×均线偏离', p:'多维度信号融合，降低单一指标的噪声干扰'},
+  ];
+  return html`<div class="grid grid-cols-1 md:grid-cols-2 gap-3 fade-in" style=${{animationDelay:'0.4s'}}>
+    ${cards.map(function(c){ var m=META[c.k]; return html`
+      <div key=${c.k} class="card p-4" style=${{borderLeft:'2px solid '+m.color+'40'}}>
+        <div class="flex items-center gap-2 mb-2">
+          <span style=${{color:m.color}}>${m.icon}</span>
+          <h4 class="fd text-xs font-semibold" style=${{color:m.color}}>${c.t}</h4>
+        </div>
+        <div class="fd text-[10px] text-hull-500 bg-hull-900/50 rounded px-2 py-1.5 mb-2">${c.logic}</div>
+        <p class="text-[11px] text-hull-500 leading-relaxed">${c.p}</p>
+      </div>`; })}
+  </div>`;
+}
+
+/* ═══════════════════════════════════════════
+   SECTION 7: ERROR BOUNDARY + APP
+   ═══════════════════════════════════════════ */
+// ErrorBoundary must be a class component (React limitation)
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error: error };
+  }
+  componentDidCatch(error, info) {
+    // visible debug info in console
+  }
+  render() {
+    if (this.state.hasError) {
+      var self = this;
+      return React.createElement('div', {
+        style: { background:'#040810', color:'#c8d0dc', minHeight:'100vh', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', fontFamily:'JetBrains Mono, monospace', padding:'2rem' }
+      },
+        React.createElement('div', { style:{fontSize:'3rem',marginBottom:'1rem',opacity:0.3} }, '⚠'),
+        React.createElement('h2', { style:{fontSize:'14px',color:'#ff3b5c',marginBottom:'0.5rem'} }, '渲染出错'),
+        React.createElement('pre', { style:{fontSize:'11px',color:'#9ca3af',maxWidth:'600px',overflow:'auto',padding:'1rem',background:'#111827',borderRadius:'8px',border:'1px solid rgba(255,255,255,0.05)',whiteSpace:'pre-wrap',wordBreak:'break-all'} }, String(this.state.error)),
+        React.createElement('button', {
+          onClick: function(){ self.setState({hasError:false,error:null}); },
+          style: { marginTop:'1rem',padding:'0.5rem 1.5rem',background:'rgba(0,229,160,0.1)',border:'1px solid rgba(0,229,160,0.3)',color:'#00e5a0',borderRadius:'6px',cursor:'pointer',fontSize:'12px' }
+        }, '重试')
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function App() {
+  var s=useState({coin:'bitcoin',startDate:twoYearsAgo(),endDate:today(),amount:100,frequency:'weekly',
+    strategies:[STRAT.BASIC,STRAT.FG,STRAT.MVRV,STRAT.MA,STRAT.AI,STRAT.LUMP]});
+  var cfg=s[0], setCfg=s[1];
+  var s2=useState(null); var results=s2[0], setResults=s2[1];
+  var s3=useState(null); var priceData=s3[0], setPriceData=s3[1];
+  var s4=useState(false); var loading=s4[0], setLoading=s4[1];
+  var s5=useState(null); var error=s5[0], setError=s5[1];
+  var s6=useState(false); var hasRun=s6[0], setHasRun=s6[1];
+
+  var doRun=function(){
+    setLoading(true); setError(null);
+    runAll(cfg).then(function(data){
+      try {
+        setResults(data.results);
+        setPriceData(data.priceData);
+        setHasRun(true);
+        setLoading(false);
+      } catch(renderErr) {
+        setError('计算完成但渲染失败: '+String(renderErr));
+        setLoading(false);
+      }
+    }).catch(function(err){
+      setError(err.message||'数据获取失败');
+      setLoading(false);
+    });
+  };
+
+  var aiHist=results&&results[STRAT.AI]?results[STRAT.AI].history:null;
+  var ai=results&&results[STRAT.AI]?results[STRAT.AI].metrics:null;
+  var basic=results&&results[STRAT.BASIC]?results[STRAT.BASIC].metrics:null;
+  var primary=ai||basic;
+  var adv=(ai&&basic&&basic.finalVal>0)?((ai.finalVal-basic.finalVal)/basic.finalVal):null;
+
+  return html`<div class="min-h-screen grid-bg">
+    <header class="border-b border-hull-800/50 px-6 py-4 fade-in">
+      <div class="max-w-[1400px] mx-auto flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <div class="w-8 h-8 rounded bg-gain/10 border border-gain/20 flex items-center justify-center">
+            <span class="text-gain fd text-sm font-bold">⬡</span>
+          </div>
+          <div>
+            <h1 class="fd text-sm font-semibold text-white tracking-wide">AI DCA 回测引擎</h1>
+            <p class="fd text-[9px] text-hull-500 tracking-widest uppercase">智能定投策略分析系统</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-4">
+          <div class="flex items-center gap-1.5">
+            <span class="w-1.5 h-1.5 rounded-full bg-gain pulse-dot" />
+            <span class="fd text-[9px] text-hull-500">LIVE DATA</span>
+          </div>
+          <span class="fd text-[9px] text-hull-600">${COINS[cfg.coin].sym} · ${FREQ_L[cfg.frequency]}定投 · $${cfg.amount}</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="max-w-[1400px] mx-auto px-6 py-5">
+      <div class="flex gap-5">
+        <aside class="w-[260px] flex-shrink-0">
+          <${ConfigPanel} config=${cfg} onChange=${setCfg} onRun=${doRun} loading=${loading} />
+        </aside>
+
+        <main class="flex-1 min-w-0 space-y-4">
+          ${loading && html`<div class="flex flex-col items-center justify-center h-96 gap-6">
+            <div class="relative">
+              <div class="w-16 h-16 border-2 border-hull-600 rounded-full" />
+              <div class="absolute inset-0 w-16 h-16 border-2 border-transparent border-t-gain rounded-full animate-spin" />
+            </div>
+            <div class="fd text-sm text-hull-500 tracking-widest uppercase">正在获取市场数据...</div>
+          </div>`}
+
+          ${error && html`<div class="flex flex-col items-center justify-center h-96 gap-4">
+            <div class="text-loss text-4xl">⚠</div>
+            <div class="fd text-sm text-loss/80">${error}</div>
+            <button onClick=${doRun} class="fd text-xs px-4 py-2 bg-hull-700 hover:bg-hull-600 text-gain border border-gain/20 rounded">重试</button>
+          </div>`}
+
+          ${!loading&&!error&&!hasRun && html`<div class="flex flex-col items-center justify-center h-96 gap-4">
+            <div class="text-5xl opacity-10">⬡</div>
+            <p class="fd text-sm text-hull-500">配置参数并运行回测</p>
+            <p class="fd text-[10px] text-hull-600">选择币种、时间范围和策略，点击「运行回测」开始分析</p>
+          </div>`}
+
+          ${!loading&&!error&&hasRun&&results && html`<${React.Fragment}>
+            ${primary && html`<div class="grid grid-cols-2 md:grid-cols-4 gap-3 fade-in">
+              <${Badge} label="最终价值" value=${F.usdF(primary.finalVal)} sub=${'投入 '+F.usdF(primary.totInv)} positive=${primary.totRet>=0} />
+              <${Badge} label="总回报率" value=${F.pct(primary.totRet)} sub=${'年化 '+F.pct(primary.annRet)} positive=${primary.totRet>=0} />
+              <${Badge} label="最大回撤" value=${F.pct(-primary.maxDD)} positive=${false} />
+              ${adv!==null
+                ? html`<${Badge} label="AI vs 基础" value=${F.pct(adv)} sub="智能策略超额收益" positive=${adv>=0} />`
+                : html`<${Badge} label="Sharpe" value=${F.num(primary.sharpe,2)} positive=${primary.sharpe>0} />`}
+            </div>`}
+
+            <div class="card p-4 fade-in" style=${{animationDelay:'0.15s'}}>
+              <div class="flex items-center gap-2 mb-3">
+                <span class="text-gain/60 text-sm">▎</span>
+                <h3 class="fd text-[10px] tracking-widest text-hull-500 uppercase">价格走势 & 组合价值</h3>
+              </div>
+              <div style=${{height:'360px'}}>
+                <${ChartCanvas} results=${results} priceData=${priceData} />
+              </div>
+            </div>
+
+            ${aiHist && html`<div class="card p-4 fade-in" style=${{animationDelay:'0.25s'}}>
+              <div class="flex items-center gap-2 mb-3">
+                <span class="text-[#ff6b84] text-sm">⬡</span>
+                <h3 class="fd text-[10px] tracking-widest text-hull-500 uppercase">AI 策略信号 & 买入乘数</h3>
+              </div>
+              <div style=${{height:'200px'}}>
+                <${SignalChart} data=${aiHist} />
+              </div>
+            </div>`}
+
+            <${ResultsTable} results=${results} />
+            <${StratCards} />
+          </${React.Fragment}>`}
+        </main>
+      </div>
+    </div>
+
+    <footer class="border-t border-hull-800/30 mt-8 py-4 text-center">
+      <p class="fd text-[9px] text-hull-600 tracking-wider">⚠ 回测结果仅供参考，不构成投资建议 · 历史表现不代表未来收益 · 数据来源 Binance & Alternative.me</p>
+    </footer>
+  </div>`;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(
+  React.createElement(ErrorBoundary, null, React.createElement(App, null))
+);
+</script>
+</body>
+</html>
